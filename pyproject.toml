@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "everyday-agentos"
+version = "0.1.0"
+description = "A course project on managing agents for everyday digital tasks"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = ["langgraph>=1,<2"]
+
+[project.scripts]
+agentos = "agentos.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

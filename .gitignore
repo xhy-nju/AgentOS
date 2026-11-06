@@ -1,0 +1,22 @@
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.env
+.env.*
+!.env.example
+.agentos/
+*.sqlite*
+*.db
+*.db-*
+# Keep downloaded AppWorld data, task state and trajectories local.
+/data/
+/experiments/outputs/
+/artifacts/
+/.appworld/
+.vscode/
+.idea/
