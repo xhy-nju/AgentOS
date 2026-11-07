@@ -1,4 +1,4 @@
-# 行舟 AgentOS
+# AgentOS
 
 面向日常事务的轻量级智能体运行管理系统，作为操作系统课程大作业开发。项目通过 Python 依赖使用 LangGraph，以 AppWorld 的模拟应用和官方判分器验证任务结果。设计依据见[初步方案](大作业初步方案.md)，阶段目标和验收方法见[实施计划](docs/实施计划.md)。
 
@@ -57,7 +57,7 @@ uv run --locked agentos baseline --split train --task-id cf6abd2_1 --max-steps 0
 
 每次运行输出独立 ID。用 `agentos show` 读取任务状态、官方检查通过数、停止原因、耗时和 token 用量。`tool_calls` 包含查工具列表、读说明和请求具体 API。`step_budget` 表示用完模型步数，`tool_budget` 表示用完工具次数。零步数对照通常返回失败和退出码 1。官方服务每次承载一个任务，同一项目数据目录内的命令通过 SQLite 锁独占使用它。
 
-本地数据清单在 `.appworld/data/datasets`，WSL 任务状态及原始执行日志在 `~/.local/share/everyday-agentos/world/experiments/outputs`。首次联调结果和下一批任务见 [M1 预实验记录](docs/M1预实验.md)。
+本地数据清单在 `.appworld/data/datasets`，WSL 任务状态及原始执行日志在 `~/.local/share/agentos/world/experiments/outputs`。首次联调结果和下一批任务见 [M1 预实验记录](docs/M1预实验.md)。
 
 ## 目录
 
@@ -74,7 +74,7 @@ uv run --locked agentos baseline --split train --task-id cf6abd2_1 --max-steps 0
 
 ## 使用 Git 协作
 
-组员获邀后，从 GitHub 仓库页面复制 HTTPS 或 SSH 地址执行 `git clone <仓库地址>`。要复跑本阶段，进入仓库并执行 `git switch feat/appworld-baseline`，再按上面的步骤同步环境。M1 合入主分支后，可从更新后的主分支开始开发 M2。
+组员获邀后，执行 `git clone https://github.com/xhy-nju/AgentOS.git`。要复跑本阶段，进入仓库并执行 `git switch feat/appworld-baseline`，再按上面的步骤同步环境。M1 合入主分支后，可从更新后的主分支开始开发 M2。
 
 ```sh
 git switch main

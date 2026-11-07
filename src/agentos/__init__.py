@@ -1,1 +1,1 @@
-"""Runtime for the everyday-agent course project."""
+"""AgentOS runtime for general-purpose tasks."""

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project=$(cd "$(dirname "$0")/.." && pwd)
-env_dir="$HOME/.venvs/everyday-agentos-m1"
-world_dir="$HOME/.local/share/everyday-agentos/world"
+env_dir="$HOME/.venvs/agentos-m1"
+world_dir="$HOME/.local/share/agentos/world"
 case "${1:-}" in
   setup)
     python3.12 -m venv "$env_dir"
