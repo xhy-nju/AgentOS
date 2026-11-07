@@ -1,4 +1,4 @@
-# Everyday AgentOS
+# AgentOS
 
 操作系统课程大作业。我们用 LangGraph 驱动智能体执行日常事务，用 AppWorld 的模拟应用和判分器评价任务结果。小组重点开发多任务调度、工具权限和故障恢复。设计依据见[初步方案](大作业初步方案.md)，阶段目标和验收方法见[实施计划](docs/实施计划.md)。
 
@@ -33,7 +33,7 @@ uv run --locked agentos show <运行ID>
 
 ## 使用 Git 协作
 
-组员获邀后，从 GitHub 仓库页面复制 HTTPS 或 SSH 地址执行 `git clone <仓库地址>`，进入仓库目录，再按上面的步骤同步环境。每项开发工作使用一个分支，例如接入 AppWorld 的训练任务时可以执行以下命令。
+组员获邀后，执行 `git clone https://github.com/xhy-nju/AgentOS.git`，进入仓库目录，再按上面的步骤同步环境。每项开发工作使用一个分支，例如接入 AppWorld 的训练任务时可以执行以下命令。
 
 ```sh
 git switch main

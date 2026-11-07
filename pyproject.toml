@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "everyday-agentos"
+name = "agentos"
 version = "0.1.0"
-description = "A course project on managing agents for everyday digital tasks"
+description = "A lightweight agent runtime for general-purpose tasks"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = ["langgraph>=1,<2"]
