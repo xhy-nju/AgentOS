@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "A course project on managing agents for everyday digital tasks"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
-dependencies = ["langgraph>=1,<2"]
+dependencies = ["langgraph>=1,<2", "httpx[socks]>=0.27,<1", "python-dotenv>=1,<2"]
 
 [project.scripts]
 agentos = "agentos.cli:main"
