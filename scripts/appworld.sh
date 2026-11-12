@@ -29,7 +29,7 @@ PY
     ;;
   serve)
     cd "$world_dir"
-    exec "$env_dir/bin/python" -m uvicorn appworld.serve.environment:app --host 127.0.0.1 --port 8901 --no-access-log
+    exec "$env_dir/bin/python" -m uvicorn agentos_appworld:app --app-dir "$project/scripts" --host 127.0.0.1 --port 8901 --no-access-log
     ;;
   verify)
     cd "$world_dir"

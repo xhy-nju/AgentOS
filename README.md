@@ -2,7 +2,7 @@
 
 面向日常事务的轻量级智能体运行管理系统，作为操作系统课程大作业开发。项目通过 Python 依赖使用 LangGraph，以 AppWorld 的模拟应用和官方判分器验证任务结果。设计依据见[初步方案](大作业初步方案.md)，阶段目标和验收方法见[实施计划](docs/实施计划.md)。
 
-当前已完成 B0 基础智能体、工具名与参数校验、调用次数限制、SQLite 运行记录及官方判分接入。CSV 示例使用 LangGraph 状态图，B0 使用直接的模型与工具调用循环。后续计划复用 LangGraph 的检查点、暂停恢复和重试能力，开发持久化任务队列、资源预算、工具权限策略，以及工具操作记录和应用环境的恢复协调。
+目前可以在同一道 AppWorld 任务上运行两种基线。B0 直接循环调用模型和工具。B1 使用相同的提示词和工具入口，通过 LangGraph 保存对话、待执行工具及已用预算，并与 AppWorld 的应用快照配对。笔记训练任务已经通过跨进程恢复实验，结果见 [M2 恢复实验](docs/M2恢复实验.md)。
 
 本组增量重点是把这些机制落实到日常事务中，并通过 B0、启用底座能力的 B1 和增加自研管理机制的 B2 进行对照。恢复实验将覆盖写操作已生效但响应丢失的情况，核对外部状态后决定继续、重试或暂停。具体改进效果由实验评价。LangGraph 的相关复用能力见[持久化](https://docs.langchain.com/oss/python/langgraph/persistence)和[暂停恢复](https://docs.langchain.com/oss/python/langgraph/interrupts)说明。
 
@@ -42,7 +42,7 @@ New-Item -ItemType Directory -Force .appworld | Out-Null
 curl.exe --fail --location --output .appworld/official-data.bundle https://s3.us-west-2.amazonaws.com/appworld.dev/data-0.1.0.bundle
 ```
 
-在第一个终端启动 AppWorld 服务并保持窗口打开。服务地址为 `127.0.0.1:8901`，按 Ctrl+C 可停止。
+在第一个终端启动 AppWorld 服务并保持窗口打开。服务地址为 `127.0.0.1:8901`，按 Ctrl+C 可停止。如果仍在使用 M1 启动的服务，先停止旧进程，再运行下面的命令加载 M2 的快照恢复接口。
 
 ```powershell
 wsl -d Ubuntu-24.04 --exec bash scripts/appworld.sh serve
@@ -59,6 +59,18 @@ uv run --locked agentos baseline --split train --task-id cf6abd2_1 --max-steps 0
 
 本地数据清单在 `.appworld/data/datasets`，WSL 任务状态及原始执行日志在 `~/.local/share/agentos/world/experiments/outputs`。首次联调结果和下一批任务见 [M1 预实验记录](docs/M1预实验.md)。
 
+## 用 B1 暂停并恢复笔记任务
+
+保持 AppWorld 服务运行，并配置模型 API。在第二个终端执行下方第一条命令。模型首次成功更新笔记后，程序输出 `status: paused` 和运行 ID，此时可以关闭这个终端。重新打开终端、进入仓库根目录，用同一个 ID 继续执行和查看最终评分。
+
+```powershell
+uv run --locked agentos baseline --mode b1 --split train --task-id cf6abd2_1 --max-steps 18 --max-tools 32 --pause-after-api simple_note.update_note
+uv run --locked agentos resume <运行ID>
+uv run --locked agentos show <运行ID>
+```
+
+移除 `--pause-after-api simple_note.update_note` 即可运行连续执行对照。暂停依赖模型实际调用指定 API，若提前结束或用尽预算，可在 `stop_reason` 中查看原因。恢复实验需要保留本地运行数据库、同目录的 `*.checkpoints.sqlite3` 和 WSL 中该次任务的输出目录。项目测试还支持在真实 AppWorld 中回放已保存的训练任务操作，复现方式见 [M2 恢复实验](docs/M2恢复实验.md)。
+
 ## 目录
 
 | 路径 | 用途 |
@@ -66,7 +78,9 @@ uv run --locked agentos baseline --split train --task-id cf6abd2_1 --max-steps 0
 | `src/agentos/cli.py` | 任务命令和 SQLite 运行记录 |
 | `src/agentos/demo.py` | 第一个离线 LangGraph 工作流 |
 | `src/agentos/baseline.py` | 兼容模型接口、工具调用循环和官方判分 |
+| `src/agentos/checkpoint.py` | B1 执行图、暂停恢复和只读工具重试 |
 | `scripts/appworld.sh` | WSL 环境安装、自检和本地服务启动 |
+| `scripts/agentos_appworld.py` | 恢复同一任务的 AppWorld 快照 |
 | `examples/todos.csv` | 可以修改的示例输入 |
 | `tests/` | 成功、失败及跨调用读取记录的测试 |
 | `docs/实施计划.md` | 开发顺序、模块边界和评测协议 |
@@ -74,20 +88,20 @@ uv run --locked agentos baseline --split train --task-id cf6abd2_1 --max-steps 0
 
 ## 使用 Git 协作
 
-组员获邀后，执行 `git clone https://github.com/xhy-nju/AgentOS.git`。要复跑本阶段，进入仓库并执行 `git switch feat/appworld-baseline`，再按上面的步骤同步环境。M1 合入主分支后，可从更新后的主分支开始开发 M2。
+组员获邀后，执行 `git clone https://github.com/xhy-nju/AgentOS.git`。复跑 M2 时进入仓库并执行 `git switch codex/runtime-checkpoint`，再按上面的步骤同步环境。M1 的原始版本保留在 `feat/appworld-baseline`。后续功能从小组确认的基线创建开发分支。
 
 ```sh
-git switch main
+git switch codex/runtime-checkpoint
 git pull --ff-only
-git switch -c feat/runtime-checkpoint
+git switch -c codex/runtime-queue
 # 完成修改后
 uv run --locked pytest -q
 git status --short
 git add -p
 # 新建的源码文件用 git add <文件路径> 加入提交
 git diff --cached
-git commit -m "为任务运行增加恢复点"
-git push -u origin feat/runtime-checkpoint
+git commit -m "实现任务队列"
+git push -u origin codex/runtime-queue
 ```
 
 在 GitHub 为该分支发起 Pull Request，写明行为变化、运行方法和验证结果，由另一位组员复核后合并。依赖变更时运行 `uv add <包名>` 或 `uv add --dev <包名>`，将 `pyproject.toml` 和 `uv.lock` 一起提交。密钥使用本地环境变量，任务数据、模型调用记录和运行数据库保存在忽略目录中。

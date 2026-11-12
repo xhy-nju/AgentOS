@@ -1,4 +1,4 @@
-"""B0 on a dedicated local AppWorld environment server."""
+"""Shared AppWorld and model adapters for the B0 and B1 runners."""
 
 import json
 import os
@@ -7,6 +7,7 @@ import re
 import sqlite3
 from contextlib import closing
 import time
+from uuid import uuid4
 
 from dotenv import load_dotenv
 import httpx
@@ -76,8 +77,8 @@ def decide(client, model, messages):
     return body["choices"][0]["message"], body.get("usage") or {}
 
 
-def drive(world, task, model_call, steps, tool_limit, stats):
-    messages = [
+def initial_messages(world, task):
+    return [
         {"role": "system", "content": (
             "Carry out the user's task in AppWorld. Inspect API documentation as needed. "
             "Apps: " + ", ".join(sorted(world.docs)) + ". Finish using the documented "
@@ -85,38 +86,53 @@ def drive(world, task, model_call, steps, tool_limit, stats):
         )},
         {"role": "user", "content": json.dumps(task, ensure_ascii=False)},
     ]
+
+
+def request_tools(messages, model_call, stats):
+    stats["model_calls"] += 1
+    message, usage = model_call(messages)
+    stats["prompt_tokens"] += usage.get("prompt_tokens") or 0
+    stats["completion_tokens"] += usage.get("completion_tokens") or 0
+    stats["usage_reported_calls"] += int("prompt_tokens" in usage and "completion_tokens" in usage)
+    return {k: v for k, v in message.items()
+            if k in {"role", "content", "tool_calls", "reasoning_content"} and v is not None}
+
+
+def tool_observation(world, call):
+    f = call["function"]
+    try:
+        observation = world.tool(f["name"], f["arguments"])
+        ok = not (isinstance(observation, str) and observation.startswith("Execution failed"))
+    except (KeyError, ValueError, TypeError) as exc:
+        observation, ok = {"tool_error": str(exc)}, False
+    content = json.dumps(observation, ensure_ascii=False)
+    if len(content) > 12000:
+        content = content[:12000] + " [truncated; request a smaller page]"
+    return {"role": "tool", "tool_call_id": call["id"], "content": content}, ok
+
+
+def drive(world, task, model_call, steps, tool_limit, stats):
+    messages = initial_messages(world, task)
     for _ in range(steps):
         if stats["tool_calls"] >= tool_limit:
             return "tool_budget"
-        stats["model_calls"] += 1
-        message, usage = model_call(messages)
-        stats["prompt_tokens"] += usage.get("prompt_tokens") or 0
-        stats["completion_tokens"] += usage.get("completion_tokens") or 0
-        stats["usage_reported_calls"] += int("prompt_tokens" in usage and "completion_tokens" in usage)
+        message = request_tools(messages, model_call, stats)
         calls = message.get("tool_calls") or []
         if not calls:
             return "model_stopped"
-        messages.append({k: v for k, v in message.items()
-                         if k in {"role", "content", "tool_calls", "reasoning_content"} and v is not None})
+        messages.append(message)
         for call in calls:
             if stats["tool_calls"] >= tool_limit:
                 return "tool_budget"
             stats["tool_calls"] += 1
-            f = call["function"]
-            try:
-                observation = world.tool(f["name"], f["arguments"])
-            except (KeyError, ValueError, TypeError) as exc:
-                observation = {"tool_error": str(exc)}
-            content = json.dumps(observation, ensure_ascii=False)
-            if len(content) > 12000:
-                content = content[:12000] + " [truncated; request a smaller page]"
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
-            if f["name"] == "call_api" and world.post("/task_completed"):
+            observation, _ = tool_observation(world, call)
+            messages.append(observation)
+            if call["function"]["name"] == "call_api" and world.post("/task_completed"):
                 return "task_completed"
     return "step_budget"
 
 
-def run_baseline(args, run_id):
+def run_baseline(args, run_id, previous=None):
     load_dotenv(Path(".env"), override=False, interpolate=False)
     ids = (args.root / "data" / "datasets" / f"{args.split}.txt").read_text().splitlines()
     ids = [line.strip() for line in ids if line.strip()]
@@ -130,10 +146,21 @@ def run_baseline(args, run_id):
     key = os.getenv("LLM_API_KEY")
     if args.max_steps and not all((model, base, key)):
         raise ValueError("请在本地 .env 配置 LLM_BASE_URL、LLM_MODEL_ID、LLM_API_KEY。")
+    if previous and (model != previous["model"] or base != previous["base_url"]):
+        raise ValueError("恢复时需要原运行使用的模型和服务地址。")
     stats = dict(model_calls=0, tool_calls=0, prompt_tokens=0, completion_tokens=0, usage_reported_calls=0)
     result = {"task_id": task_id, "split": args.split, "model": model if args.max_steps else None, "score": None,
               "experiment": f"agentos-{run_id}", "max_steps": args.max_steps,
               "max_tools": args.max_tools, "stats": stats}
+    if args.mode == "b1":
+        stats["read_retries"] = 0
+        result.update(mode="b1", root=str(args.root.resolve()), world_url=args.world_url,
+                      base_url=base, segments=[result["experiment"]])
+    if previous:
+        stats.update(previous["stats"])
+        result["experiment"] += f"-resume-{uuid4().hex}"
+        result["segments"] = previous["segments"] + [result["experiment"]]
+        result["resumed_from"] = previous["checkpoint"]
     started = time.monotonic()
     # AppWorld's environment server owns one active world. Serialize clients that
     # share the project root, including different CLI processes.
@@ -145,6 +172,7 @@ def run_baseline(args, run_id):
             raise RuntimeError("AppWorld 环境正被占用或无法锁定。") from exc
         world = AppWorldSession(client, task_id)
         task = world.post("/initialize", experiment_name=result["experiment"])
+        grade_on_exit = previous is None
         try:
             result["stop_reason"] = "step_budget"
             if args.max_steps:
@@ -154,17 +182,34 @@ def run_baseline(args, run_id):
                 world.docs.pop("admin", None)
                 with httpx.Client(base_url=base.rstrip("/") + "/", timeout=120,
                                   headers={"Authorization": f"Bearer {key}"}) as llm:
-                    result["stop_reason"] = drive(world, task, lambda msgs: decide(llm, model, msgs),
-                                                  args.max_steps, args.max_tools, stats)
+                    def model_call(messages):
+                        return decide(llm, model, messages)
+
+                    if args.mode == "b1":
+                        from .checkpoint import drive_graph
+                        if previous:
+                            state_id = previous["checkpoint"]["world_state_id"]
+                            loaded = world.post("/agentos/load_snapshot", run_id=run_id, state_id=state_id)
+                            if loaded != state_id:
+                                raise ValueError("AppWorld 快照不匹配。")
+                        result.update(drive_graph(world, task, model_call, args, stats, run_id, previous))
+                    else:
+                        result["stop_reason"] = drive(world, task, model_call, args.max_steps, args.max_tools, stats)
+                    grade_on_exit = result["stop_reason"] != "paused"
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+            if previous:
+                # The graph runner handles execution errors once it consumes the
+                # saved interrupt. A failure here is a preflight/restore failure.
+                raise
             result.update(stop_reason="error", error=type(exc).__name__)
             if isinstance(exc, httpx.HTTPStatusError):
                 result["http_status"] = exc.response.status_code
         finally:
             try:
-                score = world.post("/evaluate", suppress_errors=True)
-                result["score"] = {"success": score["success"], "passed": len(score["passes"]),
-                                   "total": score["num_tests"]}
+                if grade_on_exit:
+                    score = world.post("/evaluate", suppress_errors=True)
+                    result["score"] = {"success": score["success"], "passed": len(score["passes"]),
+                                       "total": score["num_tests"]}
             except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 # Preserve model usage even when the official evaluator is unavailable.
                 result["evaluation_error"] = type(exc).__name__
@@ -173,5 +218,6 @@ def run_baseline(args, run_id):
                     world.post("/close")
                 except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                     result["cleanup_error"] = type(exc).__name__
-    result["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    prior_seconds = previous["elapsed_seconds"] if previous else 0
+    result["elapsed_seconds"] = round(prior_seconds + time.monotonic() - started, 3)
     return result
