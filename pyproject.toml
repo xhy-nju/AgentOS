@@ -8,7 +8,12 @@ version = "0.1.0"
 description = "A lightweight agent runtime for general-purpose tasks"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
-dependencies = ["langgraph>=1,<2"]
+dependencies = [
+    "httpx[socks]>=0.27,<1",
+    "langgraph>=1.2,<2",
+    "langgraph-checkpoint-sqlite>=3.1.3,<4",
+    "python-dotenv>=1,<2",
+]
 
 [project.scripts]
 agentos = "agentos.cli:main"

@@ -1,4 +1,4 @@
-"""Submit an offline example and inspect its persisted outcome."""
+"""Run a local example or an AppWorld task and inspect its persisted outcome."""
 
 import argparse
 from contextlib import closing
@@ -31,10 +31,25 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("source", type=Path)
     show = commands.add_parser("show", help="按 ID 查看运行记录")
     show.add_argument("id")
+    baseline = commands.add_parser("baseline", help="运行 AppWorld 训练或开发任务并取得官方评分")
+    baseline.add_argument("--split", choices=["train", "dev"], default="train")
+    baseline.add_argument("--task-id", help="默认选用该集合第一项")
+    baseline.add_argument("--root", type=Path, default=Path(".appworld"))
+    baseline.add_argument("--world-url", default="http://127.0.0.1:8901")
+    baseline.add_argument("--max-steps", type=int, default=12, help="模型请求上限，0 用于无密钥判分验证")
+    baseline.add_argument("--max-tools", type=int, default=32)
+    baseline.add_argument("--mode", choices=["b0", "b1"], default="b0")
+    baseline.add_argument("--pause-after-api", metavar="APP.API", help="B1 首次成功执行指定 API 后保存并暂停")
+    resume = commands.add_parser("resume", help="从已配对的图检查点和应用快照恢复 B1")
+    resume.add_argument("id")
     args = parser.parse_args(argv)
+    if args.command == "baseline" and (args.max_steps < 0 or args.max_tools < 1):
+        parser.error("max-steps 应大于等于 0，max-tools 应大于等于 1")
+    if args.command == "baseline" and args.pause_after_api and args.mode != "b1":
+        parser.error("--pause-after-api 需要 --mode b1")
 
-    if args.command == "show" and not args.db.is_file():
-        print("尚无运行记录，请先运行 demo。", file=sys.stderr)
+    if args.command in {"show", "resume"} and not args.db.is_file():
+        print("尚无运行记录，请先运行 demo 或 baseline。", file=sys.stderr)
         return 1
     args.db.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(args.db, isolation_level=None)) as db:
@@ -49,16 +64,48 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "show":
             return print_record(db, args.id)
 
-        run_id = uuid4().hex
-        db.execute("INSERT INTO runs(id, source, status) VALUES (?, ?, 'running')",
-                   (run_id, str(args.source)))
+        previous = None
+        if args.command == "resume":
+            run_id = args.id
+            claimed = db.execute("UPDATE runs SET status='running', error=NULL WHERE id=? AND status='paused'"
+                                 " RETURNING result", (run_id,)).fetchall()
+            if not claimed:
+                print("运行记录不存在或当前状态不可恢复。", file=sys.stderr)
+                return 1
+            previous = json.loads(claimed[0]["result"])
+            args.mode = "b1"
+            args.root = Path(previous["root"])
+            for field in ("split", "task_id", "world_url", "max_steps", "max_tools"):
+                setattr(args, field, previous[field])
+            args.pause_after_api = previous["checkpoint"]["after_api"]
+        else:
+            run_id = uuid4().hex
+            source = (str(args.source) if args.command == "demo" else
+                      f"appworld/{args.split}/{args.task_id or 'first'}")
+            db.execute("INSERT INTO runs(id, source, status) VALUES (?, ?, 'running')",
+                       (run_id, source))
         try:
-            result = run_demo(args.source)
+            if args.command == "demo":
+                result = run_demo(args.source)
+                success = True
+            else:
+                from .baseline import run_baseline
+                result = run_baseline(args, run_id, previous)
+                if result["stop_reason"] == "paused":
+                    db.execute("UPDATE runs SET status='paused', result=? WHERE id=?",
+                               (json.dumps(result, ensure_ascii=False), run_id))
+                    print_record(db, run_id)
+                    return 0
+                success = bool(result["score"] and result["score"]["success"])
         except Exception as exc:
-            db.execute("UPDATE runs SET status='failed', finished_at=CURRENT_TIMESTAMP, error=? WHERE id=?",
-                       (str(exc), run_id))
+            if previous:
+                db.execute("UPDATE runs SET status='paused', error=? WHERE id=?", (str(exc), run_id))
+            else:
+                db.execute("UPDATE runs SET status='failed', finished_at=CURRENT_TIMESTAMP, error=? WHERE id=?",
+                           (str(exc), run_id))
             print_record(db, run_id)
             return 1
-        db.execute("UPDATE runs SET status='succeeded', finished_at=CURRENT_TIMESTAMP, result=? WHERE id=?",
-                   (json.dumps(result, ensure_ascii=False), run_id))
-        return print_record(db, run_id)
+        db.execute("UPDATE runs SET status=?, finished_at=CURRENT_TIMESTAMP, result=? WHERE id=?",
+                   ("succeeded" if success else "failed", json.dumps(result, ensure_ascii=False), run_id))
+        print_record(db, run_id)
+        return 0 if success else 1
