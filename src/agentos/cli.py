@@ -42,7 +42,18 @@ def main(argv: list[str] | None = None) -> int:
     baseline.add_argument("--pause-after-api", metavar="APP.API", help="B1 首次成功执行指定 API 后保存并暂停")
     resume = commands.add_parser("resume", help="从已配对的图检查点和应用快照恢复 B1")
     resume.add_argument("id")
+    approval = commands.add_parser("approve", help="按运行、操作和请求摘要批准 B2 笔记写入")
+    approval.add_argument("run_id")
+    approval.add_argument("op_id")
+    approval.add_argument("digest", help="工具返回 pending 时显示的请求摘要")
     args = parser.parse_args(argv)
+    if args.command == "approve":
+        from .tool_gate import approve
+        if args.db.is_file() and approve(args.db, args.run_id, args.op_id, args.digest):
+            print("审批已记录")
+            return 0
+        print("未找到匹配的待审批操作", file=sys.stderr)
+        return 1
     if args.command == "baseline" and (args.max_steps < 0 or args.max_tools < 1):
         parser.error("max-steps 应大于等于 0，max-tools 应大于等于 1")
     if args.command == "baseline" and args.pause_after_api and args.mode != "b1":
