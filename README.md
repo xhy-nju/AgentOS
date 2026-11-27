@@ -24,6 +24,17 @@ uv run --locked agentos show <运行ID>
 
 运行记录默认写入当前目录下的 `.agentos/runs.sqlite3`。CSV 表头为 `title,status`，状态取 `todo` 或 `done`。遇到错误输入时，程序记录失败原因并以非零状态退出。该示例用来检查安装和持久化。
 
+## 复跑第一周笔记故障工具
+
+在本地复现“笔记已写入，但调用者收到超时”，无需模型密钥或 AppWorld 服务：
+
+```powershell
+uv run --locked python examples/note_response_loss.py
+uv run --locked pytest -q tests/test_simulated_notes.py
+```
+
+预期输出 `caller_result: ReadTimeout`、已修改的笔记、`write_count: 1` 和 `fault_hits: 1`。每次运行在 `.agentos/note-response-loss/<运行ID>/` 保存环境数据库、`result.json` 和 `writes.jsonl`。同一路径重新打开环境不会重置笔记。接口、王嘉乐接入示例及首周验收记录见 [胡润泽第一周交付](docs/胡润泽第一周.md)。这是模拟环境的故障验收，不代表 AppWorld 官方评分或 B2 恢复已完成。
+
 ## 运行 AppWorld 基线
 
 B0 使用直接的模型与工具调用循环，供后续接入 LangGraph 恢复机制时做对照。Windows 侧运行模型客户端和 SQLite。WSL Ubuntu 24.04 侧使用 Python 3.12 单独安装 AppWorld 0.1.3.post1，以兼容该版本使用的 Pydantic 1。在仓库根目录打开 PowerShell，首次配置时执行以下命令。WSL 中需要带 venv 支持的 Python 3.12。
@@ -79,9 +90,11 @@ uv run --locked agentos show <运行ID>
 | `src/agentos/demo.py` | 第一个离线 LangGraph 工作流 |
 | `src/agentos/baseline.py` | 兼容模型接口、工具调用循环和官方判分 |
 | `src/agentos/checkpoint.py` | B1 执行图、暂停恢复和只读工具重试 |
+| `src/agentos/simulated_notes.py` | 可重置模拟笔记、写后丢响应开关及独立写入日志 |
 | `scripts/appworld.sh` | WSL 环境安装、自检和本地服务启动 |
 | `scripts/agentos_appworld.py` | 恢复同一任务的 AppWorld 快照 |
 | `examples/todos.csv` | 可以修改的示例输入 |
+| `examples/note_response_loss.py` | 第一周笔记故障交接与证据导出示例 |
 | `tests/` | 成功、失败及跨调用读取记录的测试 |
 | `docs/实施计划.md` | 开发顺序、模块边界和评测协议 |
 | `pyproject.toml`、`uv.lock` | Python 项目配置与依赖锁 |
