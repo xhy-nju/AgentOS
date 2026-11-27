@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import pytest
 
@@ -22,9 +23,7 @@ def actions_from(trace):
     return actions
 
 
-def replay_worker():
-    from agentos import baseline, cli
-
+def replay_decision():
     actions = actions_from(Path(os.environ["AGENTOS_M1_TRACE"]))
 
     def decide(_client, _model, messages):
@@ -39,10 +38,23 @@ def replay_worker():
             "name": "call_api", "arguments": json.dumps(action)}}
         return {"role": "assistant", "tool_calls": [call]}, {}
 
-    baseline.decide = decide
+    return decide
+
+
+def replay_worker():
+    from agentos import baseline, cli
+
+    baseline.decide = replay_decision()
     os.environ.update(LLM_MODEL_ID="m1-note-action-replay", LLM_BASE_URL="http://replay.invalid",
                       LLM_API_KEY="local-replay")
     return cli.main()
+
+
+def note_updates(outputs, task_id, segment):
+    log = outputs / segment / "tasks" / task_id / "logs" / "api_calls.jsonl"
+    requests = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    return sum(row["method"].upper() == "PATCH" and
+               urlsplit(row["url"]).path.startswith("/simple_note/notes/") for row in requests)
 
 
 @pytest.mark.skipif(not os.getenv("AGENTOS_M1_TRACE"), reason="requires M1 trajectory and local AppWorld")
@@ -57,7 +69,8 @@ def test_real_world_across_cli_processes(tmp_path):
                                  capture_output=True, text=True, check=True)
         return json.loads(process.stdout)
 
-    args = ["baseline", "--mode", "b1", "--task-id", task_id, "--max-steps", "18", "--max-tools", "32"]
+    args = ["baseline", "--mode", "b1", "--task-id", task_id, "--max-steps", "18", "--max-tools", "32",
+            "--world-url", os.getenv("AGENTOS_TEST_WORLD_URL", "http://127.0.0.1:8901")]
     normal = run(*args)
     paused = run(*args, "--pause-after-api", "simple_note.update_note")
     assert paused["status"] == "paused" and paused["result"]["score"] is None
@@ -66,17 +79,63 @@ def test_real_world_across_cli_processes(tmp_path):
     expected = {"success": True, "passed": 8, "total": 8}
     assert normal["result"]["score"] == final["result"]["score"] == expected
     assert normal["result"]["stats"] == final["result"]["stats"]
-    def note_updates(segment):
-        log = outputs / segment / "tasks" / task_id / "logs" / "api_calls.jsonl"
-        requests = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-        return sum(row["method"].upper() == "PATCH" and
-                   urlsplit(row["url"]).path.startswith("/simple_note/notes/") for row in requests)
-
-    assert note_updates(normal["result"]["experiment"]) == 1
-    counts = [note_updates(segment) for segment in final["result"]["segments"]]
+    assert note_updates(outputs, task_id, normal["result"]["experiment"]) == 1
+    counts = [note_updates(outputs, task_id, segment) for segment in final["result"]["segments"]]
     assert counts == [1, 0]
     print(f"Replay normal={normal['id']} resumed={final['id']} writes={counts} score=8/8")
 
 
+def b2_worker(db, run_id, checkpoint_id=None):
+    from agentos.appworld_runtime import execute_appworld_claim
+    from agentos.baseline import tool_observation
+    from agentos.runtime import Limits, ToolReply
+
+    task_id = "cf6abd2_1"
+    decide = replay_decision()
+    url = os.getenv("AGENTOS_TEST_WORLD_URL", "http://127.0.0.1:8901")
+
+    def dispatch(*, world, run_id, operation_id, call, previous_wait):
+        # Fixture pauses immediately before and after the note update.
+        if call["id"] in ("4", "5") and not previous_wait:
+            return ToolReply("needs_approval", "test pause", False)
+        observation, ok = tool_observation(world, call)
+        assert ok
+        return ToolReply("ok", observation["content"], True)
+
+    result = execute_appworld_claim(
+        run_id=run_id, task_id=task_id, db=Path(db), root=Path(".appworld"), world_url=url,
+        limits=Limits(7, 7, 120), checkpoint_id=checkpoint_id, model_call=lambda m: decide(None, None, m),
+        dispatch=dispatch, is_cancelled=lambda _: False,
+    )
+    print(json.dumps(result))
+
+
+@pytest.mark.skipif(not os.getenv("AGENTOS_M1_TRACE"), reason="requires M1 trajectory and local AppWorld")
+def test_b2_real_world_three_processes(tmp_path):
+    run_id = uuid4().hex
+    command = [sys.executable, __file__, "--b2-worker", str(tmp_path / "runs.db"), run_id]
+
+    def run(*extra):
+        proc = subprocess.run([*command, *extra], capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    first = run()
+    assert first["stop_reason"] == "needs_approval" and first["stats"]["tool_calls"] == 4
+    second = run(first["checkpoint_id"])
+    assert second["stop_reason"] == "needs_approval" and second["stats"]["tool_calls"] == 5
+    final = run(second["checkpoint_id"])
+    assert final["status"] == "completed" and final["score"] == {"success": True, "passed": 8, "total": 8}
+    assert final["stats"]["tool_calls"] == final["stats"]["model_calls"] == 7
+    assert final["remaining"]["tool_calls"] == final["remaining"]["model_calls"] == 0
+    outputs = Path(os.environ["AGENTOS_M1_TRACE"]).parents[4]
+    counts = [note_updates(outputs, final["task_id"], part["experiment"]) for part in (first, second, final)]
+    assert counts == [0, 1, 0]
+    print(f"B2 run={run_id} writes={counts} model=7 tools=7 score=8/8")
+
+
 if __name__ == "__main__":
-    raise SystemExit(replay_worker())
+    if sys.argv[1:2] == ["--b2-worker"]:
+        b2_worker(*sys.argv[2:])
+    else:
+        raise SystemExit(replay_worker())
