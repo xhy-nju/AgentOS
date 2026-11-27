@@ -90,6 +90,8 @@ uv run --locked agentos show <运行ID>
 
 四位成员的首日任务、开发分支和联调顺序见 [小组分工与上手指南](docs/小组分工与上手指南.md)。
 
+徐航宇的工作进程入口、预算示例、真实笔记回放结果及模块交接约定见 [B2 执行层与联调](docs/B2执行与联调.md)。
+
 组员获邀后，执行 `git clone https://github.com/xhy-nju/AgentOS.git`。复跑 M2 时进入仓库并执行 `git switch codex/runtime-checkpoint`，再按上面的步骤同步环境。M1 的原始版本保留在 `feat/appworld-baseline`。后续功能从小组确认的基线创建开发分支。
 
 ```sh

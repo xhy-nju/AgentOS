@@ -91,9 +91,13 @@ def initial_messages(world, task):
 def request_tools(messages, model_call, stats):
     stats["model_calls"] += 1
     message, usage = model_call(messages)
-    stats["prompt_tokens"] += usage.get("prompt_tokens") or 0
-    stats["completion_tokens"] += usage.get("completion_tokens") or 0
-    stats["usage_reported_calls"] += int("prompt_tokens" in usage and "completion_tokens" in usage)
+    reported = 0
+    for name in ("prompt_tokens", "completion_tokens"):
+        value = usage.get(name)
+        if type(value) is int and value >= 0:
+            stats[name] += value
+            reported += 1
+    stats["usage_reported_calls"] += int(reported == 2)
     return {k: v for k, v in message.items()
             if k in {"role", "content", "tool_calls", "reasoning_content"} and v is not None}
 
