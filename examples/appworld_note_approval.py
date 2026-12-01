@@ -16,6 +16,7 @@ TASK = "cf6abd2_1"
 NOTE_ID = 318  # Host-selected scope for this training fixture.
 QUERY = "Bucket List"
 ITEM_SHA256 = "77e6f178d6c489e84b7923ebc9c06b2ed68e6c025833733e0f0c49a1d8da483b"
+LIMITS = Limits(max_steps=7, max_tools=8, max_seconds=120)
 
 
 def checked_content(note):
@@ -28,17 +29,19 @@ def checked_content(note):
 
 
 def replay_decision(messages):
-    seen = [decode_world_output(m["content"]) for m in messages if m["role"] == "tool"]
+    # The baseline serializes the world's printed output; the gateway returns decoded JSON.
+    seen = [decode_world_output(decode_world_output(m["content"])) for m in messages if m["role"] == "tool"]
     step = len(seen)
     if step == 0:
         app, api, params = "supervisor", "show_account_passwords", {}
     elif step == 1:
         email = json.loads(messages[1]["content"])["supervisor"]["email"]
-        app, api, params = "simple_note", "login", {"username": email, "password": seen[0][0]["password"]}
+        account, = [a for a in seen[0] if a["account_name"] == "simple_note"]
+        app, api, params = "simple_note", "login", {"username": email, "password": account["password"]}
     elif step == 2:
         app, api, params = "simple_note", "search_notes", {"access_token": seen[1]["access_token"], "query": QUERY}
     elif step in (3, 4, 5):
-        if [row["note_id"] for row in seen[2]] != [NOTE_ID]:
+        if sum(row["note_id"] == NOTE_ID for row in seen[2]) != 1:
             raise ValueError("Authorized note missing from search results")
         app, api, params = "simple_note", "show_note", {"note_id": NOTE_ID, "access_token": seen[1]["access_token"]}
         if step == 4:
@@ -53,6 +56,18 @@ def replay_decision(messages):
     return {"role": "assistant", "tool_calls": [call]}, {}
 
 
+def run_segment(db, root, world_url, run_id, checkpoint_id=None):
+    db.parent.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    return execute_appworld_claim(
+        run_id=run_id, db=db, root=root, task_id=TASK, world_url=world_url,
+        limits=LIMITS, model_call=replay_decision,
+        dispatch=appworld_note_dispatch(db, owner_run_id=run_id, task_id=TASK, note_id=NOTE_ID,
+                                        search_query=QUERY),
+        checkpoint_id=checkpoint_id, is_cancelled=lambda _: False,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=Path(".agentos/runs.sqlite3"))
@@ -64,15 +79,7 @@ def main():
     if bool(args.run_id) != bool(args.checkpoint_id):
         parser.error("Resume requires both --run-id and --checkpoint-id")
     run_id = args.run_id or uuid4().hex
-    args.db.parent.mkdir(parents=True, exist_ok=True)
-    args.root.mkdir(parents=True, exist_ok=True)
-    result = execute_appworld_claim(
-        run_id=run_id, db=args.db, root=args.root, task_id=TASK, world_url=args.world_url,
-        limits=Limits(max_steps=7, max_tools=8, max_seconds=120), model_call=replay_decision,
-        dispatch=appworld_note_dispatch(args.db, owner_run_id=run_id, task_id=TASK, note_id=NOTE_ID,
-                                        search_query=QUERY),
-        checkpoint_id=args.checkpoint_id, is_cancelled=lambda _: False,
-    )
+    result = run_segment(args.db, args.root, args.world_url, run_id, args.checkpoint_id)
     if result["stop_reason"] == "needs_approval":
         result["approval"] = json.loads(result.pop("detail"))
     print(json.dumps(result, indent=2))

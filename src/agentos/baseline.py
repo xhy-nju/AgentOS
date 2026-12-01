@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
+from functools import partial
 import time
 from uuid import uuid4
 
@@ -142,8 +143,7 @@ def drive(world, task, model_call, steps, tool_limit, stats):
     return "step_budget"
 
 
-def run_baseline(args, run_id, previous=None):
-    load_dotenv(Path(".env"), override=False, interpolate=False)
+def run_baseline(args, run_id, previous=None, *, replay=None):
     ids = (args.root / "data" / "datasets" / f"{args.split}.txt").read_text().splitlines()
     ids = [line.strip() for line in ids if line.strip()]
     if not ids:
@@ -151,11 +151,15 @@ def run_baseline(args, run_id, previous=None):
     task_id = args.task_id or ids[0]
     if task_id not in ids:
         raise ValueError(f"Task ID must belong to {args.split}.")
-    model = os.getenv("LLM_MODEL_ID")
-    base = os.getenv("LLM_BASE_URL")
-    key = os.getenv("LLM_API_KEY")
-    if args.max_steps and not all((model, base, key)):
-        raise ValueError("请在本地 .env 配置 LLM_BASE_URL、LLM_MODEL_ID、LLM_API_KEY。")
+    if replay is None:
+        load_dotenv(Path(".env"), override=False, interpolate=False)
+        model = os.getenv("LLM_MODEL_ID")
+        base = os.getenv("LLM_BASE_URL")
+        key = os.getenv("LLM_API_KEY")
+        if args.max_steps and not all((model, base, key)):
+            raise ValueError("请在本地 .env 配置 LLM_BASE_URL、LLM_MODEL_ID、LLM_API_KEY。")
+    else:
+        model, base, key = "fixed-action-replay", None, None
     if previous and (model != previous["model"] or base != previous["base_url"]):
         raise ValueError("恢复时需要原运行使用的模型和服务地址。")
     stats = dict(model_calls=0, tool_calls=0, prompt_tokens=0, completion_tokens=0, usage_reported_calls=0)
@@ -190,11 +194,10 @@ def run_baseline(args, run_id, previous=None):
                 response.raise_for_status()
                 world.docs = response.json()
                 world.docs.pop("admin", None)
-                with httpx.Client(base_url=base.rstrip("/") + "/", timeout=120,
-                                  headers={"Authorization": f"Bearer {key}"}) as llm:
-                    def model_call(messages):
-                        return decide(llm, model, messages)
-
+                client_context = nullcontext() if replay is not None else httpx.Client(
+                    base_url=base.rstrip("/") + "/", timeout=120, headers={"Authorization": f"Bearer {key}"})
+                with client_context as llm:
+                    model_call = replay if replay is not None else partial(decide, llm, model)
                     if args.mode == "b1":
                         from .checkpoint import drive_graph
                         if previous:
