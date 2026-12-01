@@ -10,6 +10,8 @@ from functools import partial
 
 import httpx
 
+from .baseline import appworld_execution_failed
+
 
 @dataclass(frozen=True)
 class Outcome:
@@ -93,7 +95,8 @@ class NoteGate:
             return Outcome("denied", "Invalid access token")
         changes = {k: v for k, v in params.items() if k not in identity}
         if args.get("api") == "show_note" and not changes:
-            return Outcome("done", self._read(identity), attempted=True)
+            result = self._read(identity)
+            return Outcome("failed" if appworld_execution_failed(result) else "done", result, attempted=True)
         if (args.get("api") != "update_note" or not op_id or not changes
                 or not changes.keys() <= {"title", "content"} or not all(isinstance(v, str) for v in changes.values())):
             return Outcome("denied", "Action or parameters outside permitted scope")
@@ -119,8 +122,13 @@ class NoteGate:
                     return Outcome("pending", {**request, "digest": digest}, attempted, timed_out)
             if row["digest"] != digest:
                 return Outcome("needs_review", "Operation bound to different request or environment", attempted, timed_out)
-            if row["state"] == "done":
-                return Outcome("done", json.loads(row["result"]))
+            if row["state"] in ("done", "failed"):
+                state, result = row["state"], json.loads(row["result"])
+                if state == "done" and appworld_execution_failed(result):
+                    # Correct a failure cached by an older gateway without dispatching again.
+                    state = "failed"
+                    db.execute("UPDATE tool_operations SET state='failed' WHERE run_id=? AND op_id=?", key)
+                return Outcome(state, result)
             if row["state"] == "pending":
                 return Outcome("pending", {**request, "digest": digest})
             if row["state"] == "approved" and not reconcile:
@@ -133,9 +141,10 @@ class NoteGate:
                         return Outcome("needs_review", "Write timed out", attempted=True, timed_out=True)
                     except Exception:
                         return Outcome("needs_review", "Write outcome unknown", attempted=True)
-                    db.execute("UPDATE tool_operations SET state='done', result=? WHERE run_id=? AND op_id=?",
-                               (encode(result), *key))
-                    return Outcome("done", result, attempted=True)
+                    state = "failed" if appworld_execution_failed(result) else "done"
+                    db.execute("UPDATE tool_operations SET state=?, result=? WHERE run_id=? AND op_id=?",
+                               (state, encode(result), *key))
+                    return Outcome(state, result, attempted=True)
             if reconcile and row["state"] == "in_flight" and row["observed_difference"]:
                 matches, timed_out = self._matches(identity, changes)
                 attempted = True
@@ -170,7 +179,7 @@ def note_dispatch(path, *, owner_run_id, environment_id, note_ids, notes=None):
         function = call["function"]
         result = gate.execute(operation_id, function["name"], function["arguments"],
                               reconcile=previous_wait == "needs_review")
-        kind = {"done": "ok", "pending": "needs_approval", "denied": "denied",
+        kind = {"done": "ok", "failed": "failed", "pending": "needs_approval", "denied": "denied",
                 "needs_review": "needs_review"}[result.status]
         content = result.value if isinstance(result.value, str) else encode(result.value)
         return ToolReply(kind, content, attempted=result.attempted, timed_out=result.timed_out)

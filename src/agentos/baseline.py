@@ -102,11 +102,16 @@ def request_tools(messages, model_call, stats):
             if k in {"role", "content", "tool_calls", "reasoning_content"} and v is not None}
 
 
+def appworld_execution_failed(output):
+    """AppWorld /execute can return a failure string in a successful HTTP response."""
+    return isinstance(output, str) and output.startswith("Execution failed")
+
+
 def tool_observation(world, call):
     f = call["function"]
     try:
         observation = world.tool(f["name"], f["arguments"])
-        ok = not (isinstance(observation, str) and observation.startswith("Execution failed"))
+        ok = not appworld_execution_failed(observation)
     except (KeyError, ValueError, TypeError) as exc:
         observation, ok = {"tool_error": str(exc)}, False
     content = json.dumps(observation, ensure_ascii=False)

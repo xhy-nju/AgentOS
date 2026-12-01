@@ -1,5 +1,7 @@
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 
@@ -80,3 +82,48 @@ def test_lost_response(setup, initial, observed, status):
     assert restored.execute(*args, reconcile=True).status == status
     assert restored.execute(*args).status == status
     assert notes.writes == ["new"]
+
+
+@pytest.mark.parametrize(("response", "status"), [
+    ("Execution failed: read rejected", "failed"),
+    ({"note_id": 1, "content": "Execution failed yesterday"}, "done"),
+])
+def test_note_read_distinguishes_errors_from_note_content(setup, response, status):
+    _, gate, _ = setup
+    gate.tool = lambda name, arguments: response
+    result = gate.execute("step-1", "call_api", request("show_note"))
+    assert (result.status, result.value, result.attempted) == (status, response, True)
+
+
+@pytest.mark.parametrize("legacy_done", [False, True], ids=["new-response", "old-cache"])
+def test_explicit_write_failure_survives_replay(setup, legacy_done):
+    notes, gate, approve_args = setup
+    failure = "Execution failed. Traceback: rejected note update"
+    args = ("step-1", "call_api", request(content="new"))
+    pending = gate.execute(*args)
+    assert main([*approve_args, pending.value["digest"]]) == 0
+    attempts = []
+
+    def reject(name, arguments):
+        attempts.append(json.loads(arguments)["api"])
+        return failure
+
+    if legacy_done:
+        with closing(sqlite3.connect(gate.path)) as db, db:
+            db.execute("UPDATE tool_operations SET state='done', result=? WHERE run_id=? AND op_id=?",
+                       (json.dumps(failure), gate.run_id, "step-1"))
+
+    gate = NoteGate(gate.path, gate.run_id, gate.environment_id, {1}, reject)
+    result = gate.execute(*args)
+    assert (result.status, result.value, result.attempted) == ("failed", failure, not legacy_done)
+    with closing(sqlite3.connect(gate.path)) as db:
+        state, = db.execute("SELECT state FROM tool_operations WHERE run_id=? AND op_id=?",
+                            (gate.run_id, "step-1")).fetchone()
+    assert state == "failed"
+
+    reopened = NoteGate(gate.path, gate.run_id, gate.environment_id, {1}, reject)
+    for reconcile in (True, False):
+        replay = reopened.execute(*args, reconcile=reconcile)
+        assert (replay.status, replay.value, replay.attempted) == ("failed", failure, False)
+    assert attempts == ([] if legacy_done else ["update_note"])
+    assert notes.content == "old"

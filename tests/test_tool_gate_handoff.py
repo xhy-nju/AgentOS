@@ -98,6 +98,42 @@ def test_approved_runtime_recovery(tmp_path, initial, limit, final, requests):
     assert notes.write_count == calls.count("update_note")
 
 
+def test_runtime_keeps_application_failure_even_if_world_reports_completion(tmp_path):
+    db = tmp_path / "runs.db"
+    run_id = uuid4().hex
+    failure = "Execution failed: application rejected the request"
+    calls = []
+
+    class RejectingNotes(SimulatedNotes):
+        def tool(self, name, arguments, *, run_id, operation_id):
+            api = json.loads(arguments)["api"]
+            calls.append(api)
+            if api == "update_note":
+                return failure
+            return super().tool(name, arguments, run_id=run_id, operation_id=operation_id)
+
+    notes = RejectingNotes(tmp_path / "notes.db")
+    environment = notes.reset({"wishlist": "done"})
+    dispatch = note_dispatch(db, owner_run_id=run_id, environment_id=environment, note_ids={"wishlist"}, notes=notes)
+    call = {"id": "update", "function": {"name": "call_api", "arguments": update()}}
+
+    def segment(checkpoint=None):
+        return runtime.execute_claimed_run(
+            run_id=run_id, db=db, world=World(notes), task={}, experiment=uuid4().hex,
+            limits=runtime.Limits(1, 3, 60), checkpoint_id=checkpoint, is_cancelled=lambda _: False,
+            model_call=lambda _: ({"role": "assistant", "tool_calls": [call]}, {}), dispatch=dispatch,
+        )
+
+    pending = segment()
+    assert pending["stop_reason"] == "needs_approval"
+    assert main(["--db", str(db), "approve", run_id, pending["operation_id"],
+                 json.loads(pending["detail"])["digest"]]) == 0
+    result = segment(pending["checkpoint_id"])
+    assert (result["status"], result["stop_reason"], result["detail"]) == ("failed", "tool_error", failure)
+    assert result["stats"]["tool_calls"] == 2 and result["stats"]["tool_timeouts"] == 0
+    assert calls == ["show_note", "update_note"] and notes.write_count == 0
+
+
 def gate_worker(path, db, mode):
     notes = SimulatedNotes(path)
 

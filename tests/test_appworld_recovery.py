@@ -134,6 +134,36 @@ def test_b2_real_world_three_processes(tmp_path):
     print(f"B2 run={run_id} writes={counts} model=7 tools=7 score=8/8")
 
 
+@pytest.mark.skipif(not os.getenv("AGENTOS_TEST_WORLD_URL"), reason="requires local AppWorld")
+def test_appworld_rejected_update_is_a_terminal_tool_error(tmp_path):
+    from agentos.appworld_runtime import execute_appworld_claim
+    from agentos.runtime import Limits
+    from agentos.tool_gate import approve, note_dispatch
+
+    run_id = uuid4().hex
+    db = tmp_path / "runs.db"
+    arguments = json.dumps({"app": "simple_note", "api": "update_note", "params": {
+        "access_token": "invalid-for-test", "note_id": 1, "content": "test rejected update"}})
+    call = {"id": "edit", "type": "function", "function": {"name": "call_api", "arguments": arguments}}
+
+    def segment(checkpoint=None):
+        return execute_appworld_claim(
+            run_id=run_id, task_id="cf6abd2_1", db=db, root=Path(".appworld"),
+            world_url=os.environ["AGENTOS_TEST_WORLD_URL"], limits=Limits(1, 3, 120),
+            model_call=lambda _: ({"role": "assistant", "tool_calls": [call]}, {}),
+            dispatch=note_dispatch(db, owner_run_id=run_id, environment_id=run_id, note_ids={1}),
+            is_cancelled=lambda _: False, checkpoint_id=checkpoint,
+        )
+
+    paused = segment()
+    assert paused["stop_reason"] == "needs_approval"
+    assert approve(db, run_id, paused["operation_id"], json.loads(paused["detail"])["digest"])
+    result = segment(paused["checkpoint_id"])
+    assert result["status"] == "failed" and result["stop_reason"] == "tool_error"
+    assert result["detail"].startswith("Execution failed")
+    assert result["stats"]["tool_calls"] == 2 and result["stats"]["tool_timeouts"] == 0
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--b2-worker"]:
         b2_worker(*sys.argv[2:])
