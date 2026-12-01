@@ -38,7 +38,7 @@ class Limits:
 
 @dataclass(frozen=True)
 class ToolReply:
-    kind: Literal["ok", "denied", "needs_approval", "needs_review"]
+    kind: Literal["ok", "failed", "denied", "needs_approval", "needs_review"]
     content: str
     attempted: bool  # True when the gateway dispatched a tool request.
     timed_out: bool = False
@@ -197,12 +197,10 @@ def execute_claimed_run(
             return {"waiting": reply.kind, "world_state_id": snapshot, "source_experiment": experiment,
                     "elapsed_seconds": elapsed(), "stats": stats, "detail": reply.content,
                     "reason": boundary()}
-        if reply.kind not in ("ok", "denied"):
+        if reply.kind not in ("ok", "denied", "failed"):
             return {"reason": "tool_error", "stats": stats, "detail": "Unknown gateway decision"}
         observation = {"role": "tool", "tool_call_id": call["id"], "content": reply.content}
-        reason = boundary()
-        if not reason and reply.kind == "denied":
-            reason = "denied"
+        reason = boundary() or {"denied": "denied", "failed": "tool_error"}.get(reply.kind, "")
         if not reason and call["function"]["name"] == "call_api":
             try:
                 if world.post("/task_completed"):
@@ -212,7 +210,7 @@ def execute_claimed_run(
                         "reason": "world_error", "detail": type(exc).__name__}
         return {"messages": state["messages"] + [observation], "pending": state["pending"][1:],
                 "index": state["index"] + 1, "stats": stats,
-                "detail": reply.content if reply.kind == "denied" else "", "previous_wait": "",
+                "detail": reply.content if reply.kind in ("denied", "failed") else "", "previous_wait": "",
                 "reason": reason or boundary()}
 
     def pause(state):
