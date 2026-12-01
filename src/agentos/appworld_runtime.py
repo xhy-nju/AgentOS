@@ -29,6 +29,7 @@ def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, w
         task = world.post("/initialize", experiment_name=experiment)
         result = None
         try:
+            world.supervisor_email = (task.get("supervisor") or {}).get("email")
             docs = client.get("/api_docs")
             docs.raise_for_status()
             world.docs = docs.json()
