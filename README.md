@@ -24,6 +24,10 @@ uv run --locked agentos show <运行ID>
 
 运行记录默认写入当前目录下的 `.agentos/runs.sqlite3`。CSV 表头为 `title,status`，状态取 `todo` 或 `done`。遇到错误输入时，程序记录失败原因并以非零状态退出。该示例用来检查安装和持久化。
 
+## 复跑第一周任务队列
+
+运行 `uv run --locked python examples/b2_queue.py`，可在独立进程中观察提交、查询、取消与重启后继续调度。命令、并发测试及验收结果见 [吴禹成第一周交付](docs/吴禹成第一周.md)。
+
 ## 复跑第一周笔记故障工具
 
 在本地复现“笔记已写入，但调用者收到超时”，无需模型密钥或 AppWorld 服务：

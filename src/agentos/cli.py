@@ -8,8 +8,6 @@ import sqlite3
 import sys
 from uuid import uuid4
 
-from .demo import run_demo
-
 
 def print_record(db: sqlite3.Connection, run_id: str) -> int:
     row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
@@ -23,6 +21,34 @@ def print_record(db: sqlite3.Connection, run_id: str) -> int:
     return 0
 
 
+def run_queue_command(args: argparse.Namespace) -> int:
+    from .queue import TaskQueue, simulate
+
+    if args.command in {"status", "cancel"} and not args.db.is_file():
+        print(f"找不到队列运行记录 {args.id}", file=sys.stderr)
+        return 1
+    try:
+        queue = TaskQueue(args.db)
+        if args.command == "submit":
+            result = {"run_id": queue.submit(args.task_id)}
+        elif args.command == "worker":
+            result = []
+            while (record := queue.run_one(simulate, max_concurrency=args.max_concurrency)) is not None:
+                result.append(record)
+                if args.once:
+                    break
+        else:
+            result = queue.cancel(args.id) if args.command == "cancel" else queue.status(args.id)
+            if result is None:
+                print(f"找不到队列运行记录 {args.id}", file=sys.stderr)
+                return 1
+    except (sqlite3.Error, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="日常事务 AgentOS 课程项目")
     parser.add_argument("--db", type=Path, default=Path(".agentos/runs.sqlite3"), help="运行记录数据库")
@@ -31,6 +57,16 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("source", type=Path)
     show = commands.add_parser("show", help="按 ID 查看运行记录")
     show.add_argument("id")
+    submit = commands.add_parser("submit", help="将任务持久化入队并返回运行 ID")
+    submit.add_argument("task_id")
+    status = commands.add_parser("status", help="按运行 ID 查询队列状态")
+    status.add_argument("id")
+    cancel = commands.add_parser("cancel", help="取消排队任务或向运行中任务请求取消")
+    cancel.add_argument("id")
+    worker = commands.add_parser("worker", help="用离线模拟执行器领取队列任务")
+    worker.add_argument("--simulate", action="store_true", required=True, help="显式选择离线模拟执行")
+    worker.add_argument("--max-concurrency", type=int, default=1, help="同一数据库的工作并发上限")
+    worker.add_argument("--once", action="store_true", help="至多执行一项")
     baseline = commands.add_parser("baseline", help="运行 AppWorld 训练或开发任务并取得官方评分")
     baseline.add_argument("--split", choices=["train", "dev"], default="train")
     baseline.add_argument("--task-id", help="默认选用该集合第一项")
@@ -47,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     approval.add_argument("op_id")
     approval.add_argument("digest", help="工具返回 pending 时显示的请求摘要")
     args = parser.parse_args(argv)
+    if args.command in {"submit", "status", "cancel", "worker"}:
+        return run_queue_command(args)
     if args.command == "approve":
         from .tool_gate import approve
         if args.db.is_file() and approve(args.db, args.run_id, args.op_id, args.digest):
@@ -97,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
                        (run_id, source))
         try:
             if args.command == "demo":
+                from .demo import run_demo
+
                 result = run_demo(args.source)
                 success = True
             else:
