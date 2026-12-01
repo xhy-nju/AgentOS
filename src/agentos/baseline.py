@@ -34,6 +34,7 @@ class AppWorldSession:
         self.client = client
         self.task_id = task_id
         self.docs = {}
+        self.supervisor_email = None
 
     def post(self, endpoint, **fields):
         response = self.client.post(endpoint, json={"task_id": self.task_id, **fields})

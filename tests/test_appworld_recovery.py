@@ -1,10 +1,13 @@
 """Opt-in M2 acceptance test using the local M1 note trajectory and real AppWorld."""
 
 import ast
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -50,11 +53,15 @@ def replay_worker():
     return cli.main()
 
 
-def note_updates(outputs, task_id, segment):
+def note_update_paths(outputs, task_id, segment):
     log = outputs / segment / "tasks" / task_id / "logs" / "api_calls.jsonl"
     requests = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    return sum(row["method"].upper() == "PATCH" and
-               urlsplit(row["url"]).path.startswith("/simple_note/notes/") for row in requests)
+    return [urlsplit(row["url"]).path for row in requests if row["method"].upper() == "PATCH"
+            and urlsplit(row["url"]).path.startswith("/simple_note/notes/")]
+
+
+def note_updates(outputs, task_id, segment):
+    return len(note_update_paths(outputs, task_id, segment))
 
 
 @pytest.mark.skipif(not os.getenv("AGENTOS_M1_TRACE"), reason="requires M1 trajectory and local AppWorld")
@@ -162,6 +169,52 @@ def test_appworld_rejected_update_is_a_terminal_tool_error(tmp_path):
     assert result["status"] == "failed" and result["stop_reason"] == "tool_error"
     assert result["detail"].startswith("Execution failed")
     assert result["stats"]["tool_calls"] == 2 and result["stats"]["tool_timeouts"] == 0
+
+
+@pytest.mark.skipif(not os.getenv("AGENTOS_TEST_WORLD_OUTPUTS"), reason="requires local AppWorld request logs")
+def test_approved_note_workflow_across_processes(tmp_path):
+    db = str(tmp_path / "runs.db")
+    url = os.getenv("AGENTOS_TEST_WORLD_URL", "http://127.0.0.1:8901")
+    script = Path(__file__).resolve().parents[1] / "examples" / "appworld_note_approval.py"
+    command = [sys.executable, str(script), "--db", db, "--world-url", url]
+    outputs = Path(os.environ["AGENTOS_TEST_WORLD_OUTPUTS"])
+
+    def run(*extra):
+        result = subprocess.run([*command, *extra], capture_output=True, encoding="utf-8",
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        assert result.returncode == 0, result.stderr or result.stdout
+        return json.loads(result.stdout)
+
+    pending = run()
+    run_id = pending["run_id"]
+
+    def operation():
+        with closing(sqlite3.connect(db)) as connection:
+            return connection.execute("SELECT state, observed_difference FROM tool_operations WHERE run_id=? AND op_id=?",
+                                      (run_id, pending["operation_id"])).fetchone()
+
+    assert pending["stop_reason"] == "needs_approval" and pending["score"] is None
+    assert pending["approval"]["note_id"] == 318 and pending["approval"]["api"] == "simple_note.update_note"
+    assert pending["stats"]["model_calls"] == pending["stats"]["tool_calls"] == 5
+    assert (pending["remaining"]["model_calls"], pending["remaining"]["tool_calls"]) == (2, 3)
+    assert note_update_paths(outputs, pending["task_id"], pending["experiment"]) == []
+    assert operation() == ("pending", 1)
+
+    cli = shutil.which("agentos", path=str(Path(sys.executable).parent))
+    assert cli, "Install the project to run its agentos command"
+    approve = [cli, "--db", db, "approve", run_id, pending["operation_id"]]
+    assert subprocess.run([*approve, "wrong-digest"], capture_output=True).returncode == 1
+    assert operation() == ("pending", 1)
+    subprocess.run([*approve, pending["approval"]["digest"]], capture_output=True, check=True)
+    assert operation() == ("approved", 1)
+    final = run("--run-id", run_id, "--checkpoint-id", pending["checkpoint_id"])
+    assert final["run_id"] == run_id and final["restored"] and final["stop_reason"] == "task_completed"
+    assert final["score"] == {"success": True, "passed": 8, "total": 8}
+    assert final["stats"]["model_calls"] == 7 and final["stats"]["tool_calls"] == 8
+    assert final["remaining"]["model_calls"] == final["remaining"]["tool_calls"] == 0
+    assert note_update_paths(outputs, final["task_id"], final["experiment"]) == ["/simple_note/notes/318"]
+    assert operation() == ("done", 1)
+    print(f"Approved B2 run={run_id} writes=[0, 1] model=7 tools=8 score=8/8")
 
 
 if __name__ == "__main__":

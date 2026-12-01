@@ -25,6 +25,16 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
+def decode_world_output(value):
+    """AppWorld prints API results; local adapters may return already-decoded values."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return ast.literal_eval(value)
+
+
 def connect(path):
     db = sqlite3.connect(path, isolation_level=None)
     db.row_factory = sqlite3.Row
@@ -45,6 +55,16 @@ def approve(path, run_id, op_id, digest):
                              AND digest=? AND state!='pending'""", (run_id, op_id, digest)).fetchone() is not None
 
 
+def has_completed_note_update(db, run_id, note_id):
+    rows = db.execute("SELECT request, result FROM tool_operations WHERE run_id=? AND state='done'", (run_id,))
+    for row in rows:
+        request = json.loads(row["request"])
+        if (request["api"] == "simple_note.update_note" and request["note_id"] == note_id
+                and not appworld_execution_failed(json.loads(row["result"]))):
+            return True
+    return False
+
+
 class NoteGate:
     """Bind trusted run scope and a persistent environment generation to a tool adapter."""
 
@@ -63,12 +83,7 @@ class NoteGate:
     def _matches(self, identity, changes):
         """Observe the scoped note and separately report transport timeouts."""
         try:
-            note = self._read(identity)
-            if isinstance(note, str):
-                try:
-                    note = json.loads(note)
-                except ValueError:
-                    note = ast.literal_eval(note)
+            note = decode_world_output(self._read(identity))
         except (TimeoutError, httpx.TimeoutException):
             return None, True
         except Exception:
