@@ -107,6 +107,8 @@ uv run --locked agentos show <运行ID>
 
 要演示真实笔记的审批与恢复，按[本机复跑步骤](docs/B2执行与联调.md#在本机复跑)依次启动任务、核对并批准修改、恢复执行。
 
+同一道训练题在三个模式下的九次回放、耗时和原始计数见 [B0/B1/B2 笔记对照](docs/B0-B1-B2笔记对照.md)。
+
 组员获邀后，执行 `git clone https://github.com/xhy-nju/AgentOS.git`。复跑 M2 时进入仓库并执行 `git switch codex/runtime-checkpoint`，再按上面的步骤同步环境。M1 的原始版本保留在 `feat/appworld-baseline`。后续功能从小组确认的基线创建开发分支。
 
 ```sh
