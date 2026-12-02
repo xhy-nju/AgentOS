@@ -47,12 +47,22 @@ def connect(path):
 
 def approve(path, run_id, op_id, digest):
     """Return whether this exact request has been approved (including on replay)."""
-    with closing(connect(path)) as db:
+    from .queue import wake_approved
+
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        has_queue = db.execute("SELECT 1 FROM sqlite_master WHERE name='queue_segments'").fetchone()
+        if has_queue and db.execute("""SELECT 1 FROM queue_runs WHERE run_id=? AND executor='note-replay'
+                AND (cancel_requested_at IS NOT NULL OR stop_reason='needs_review')""", (run_id,)).fetchone():
+            return False
         db.execute("""UPDATE tool_operations SET state='approved'
                       WHERE run_id=? AND op_id=? AND digest=? AND state='pending'""",
                    (run_id, op_id, digest))
-        return db.execute("""SELECT 1 FROM tool_operations WHERE run_id=? AND op_id=?
+        matched = db.execute("""SELECT 1 FROM tool_operations WHERE run_id=? AND op_id=?
                              AND digest=? AND state!='pending'""", (run_id, op_id, digest)).fetchone() is not None
+        if matched and has_queue:
+            wake_approved(db, run_id)
+        return matched
 
 
 def has_completed_note_update(db, run_id, note_id):
