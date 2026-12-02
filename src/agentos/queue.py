@@ -2,8 +2,9 @@
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from time import time
 from uuid import uuid4
@@ -16,11 +17,33 @@ EXECUTION_STATUSES = {"paused", "completed", "stopped", "cancelled", "failed", "
 class Claim:
     run_id: str
     task_id: str
+    checkpoint_id: str | None = None
+    root: str | None = None
+    world_url: str | None = None
+
+
+def wake_approved(db, run_id):
+    """Called in the transaction that records approval or publishes the pause."""
+    row = db.execute("""SELECT result FROM queue_runs WHERE run_id=? AND executor='note-replay'
+                        AND status='paused' AND stop_reason='needs_approval'
+                        AND cancel_requested_at IS NULL""", (run_id,)).fetchone()
+    if not row:
+        return
+    result = json.loads(row["result"])
+    if not result.get("checkpoint_id"):
+        return
+    digest = json.loads(result["detail"])["digest"]
+    db.execute("""UPDATE queue_runs SET status='queued', stop_reason=NULL, ready_at=?,
+                  ready_order=(SELECT MAX(ready_order)+1 FROM queue_runs)
+                  WHERE run_id=? AND EXISTS (
+                      SELECT 1 FROM tool_operations WHERE run_id=? AND op_id=? AND digest=? AND state='approved'
+                  )""", (time(), run_id, run_id, result["operation_id"], digest))
 
 
 class TaskQueue:
     def __init__(self, path: Path):
         self.path = path
+        self._claims = {}
         path.parent.mkdir(parents=True, exist_ok=True)
         # 队列记录单独存放，避免 B1 resume 领取 B2 的暂停任务。
         with closing(self._connect()) as db:
@@ -44,40 +67,70 @@ class TaskQueue:
                     max_concurrency INTEGER NOT NULL CHECK (max_concurrency >= 1)
                 );
             """)
+            # Upgrade the first-week database atomically, including existing wait times.
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                fields = {row["name"] for row in db.execute("PRAGMA table_info(queue_runs)")}
+                if "executor" not in fields:
+                    for declaration in ("executor TEXT NOT NULL DEFAULT 'simulate'", "root TEXT", "world_url TEXT",
+                                        "ready_order INTEGER", "ready_at REAL", "wait_seconds REAL",
+                                        "managed INTEGER NOT NULL DEFAULT 0"):
+                        db.execute(f"ALTER TABLE queue_runs ADD COLUMN {declaration}")
+                    db.execute("""UPDATE queue_runs SET ready_order=sequence, ready_at=queued_at,
+                                  wait_seconds=MAX(0, claimed_at-queued_at)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS queue_segments (
+                    id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, result TEXT NOT NULL)""")
+                db.execute("CREATE INDEX IF NOT EXISTS queue_segments_run ON queue_segments(run_id, id)")
+                if "executor" not in fields:
+                    db.execute("""INSERT INTO queue_segments(run_id, result)
+                                  SELECT run_id, result FROM queue_runs WHERE result IS NOT NULL""")
 
     def _connect(self):
         db = sqlite3.connect(self.path, isolation_level=None)
         db.row_factory = sqlite3.Row
         return db
 
-    def submit(self, task_id: str) -> str:
+    def submit(self, task_id: str, *, executor="simulate", root=None, world_url=None) -> str:
         if not task_id.strip():
             raise ValueError("任务 ID 不能为空")
+        if executor == "note-replay":
+            from .note_replay import TASK
+            if task_id != TASK or not root or not world_url:
+                raise ValueError(f"笔记回放需要任务 {TASK}、AppWorld 地址及本地目录")
+            root = str(Path(root).resolve())
+        elif executor != "simulate":
+            raise ValueError("未知执行器")
         run_id = uuid4().hex
         with closing(self._connect()) as db:
             db.execute("""
-                INSERT INTO queue_runs (run_id, task_id, status, queued_at)
-                VALUES (?, ?, 'queued', ?)
-            """, (run_id, task_id, time()))
+                INSERT INTO queue_runs (run_id, task_id, status, queued_at, ready_at, ready_order,
+                                        executor, root, world_url)
+                SELECT :run, :task, 'queued', :now, :now, COALESCE(MAX(ready_order), 0)+1,
+                       :executor, :root, :url FROM queue_runs
+            """, dict(run=run_id, task=task_id, now=time(), executor=executor, root=root, url=world_url))
         return run_id
 
     def status(self, run_id: str) -> dict | None:
-        with closing(self._connect()) as db:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN")
             row = db.execute("""
                 SELECT queued.*,
                     CASE WHEN queued.status = 'queued' THEN (
                         SELECT COUNT(*) FROM queue_runs
-                        WHERE status = 'queued' AND sequence <= queued.sequence
+                        WHERE status = 'queued' AND ready_order <= queued.ready_order
                     ) END AS queue_position
                 FROM queue_runs AS queued WHERE queued.run_id = ?
             """, (run_id,)).fetchone()
+            segments = [json.loads(item[0]) for item in db.execute(
+                "SELECT result FROM queue_segments WHERE run_id=? ORDER BY id", (run_id,))]
         if row is None:
             return None
         record = dict(row)
         if record["result"] is not None:
             record["result"] = json.loads(record["result"])
-        claimed_at = record["claimed_at"]
-        record["queue_wait_seconds"] = None if claimed_at is None else max(0, claimed_at - record["queued_at"])
+        record["segments"] = segments
+        record["queue_wait_seconds"] = record.pop("wait_seconds")
+        record.pop("managed")
         return record
 
     def cancel(self, run_id: str) -> dict | None:
@@ -86,10 +139,10 @@ class TaskQueue:
             db.execute("""
                 UPDATE queue_runs SET
                     cancel_requested_at = COALESCE(cancel_requested_at, :now),
-                    finished_at = CASE WHEN status = 'queued' THEN :now ELSE finished_at END,
-                    stop_reason = CASE WHEN status = 'queued' THEN 'cancelled' ELSE stop_reason END,
-                    status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END
-                WHERE run_id = :run_id AND status IN ('queued', 'running')
+                    finished_at = CASE WHEN status != 'running' THEN :now ELSE finished_at END,
+                    stop_reason = CASE WHEN status != 'running' THEN 'cancelled' ELSE stop_reason END,
+                    status = CASE WHEN status != 'running' THEN 'cancelled' ELSE status END
+                WHERE run_id = :run_id AND status IN ('queued', 'running', 'paused')
             """, {"now": now, "run_id": run_id})
         return self.status(run_id)
 
@@ -100,7 +153,58 @@ class TaskQueue:
             """, (run_id,)).fetchone()
         return row is not None and row["cancel_requested_at"] is not None
 
-    def claim(self, max_concurrency: int) -> Claim | None:
+    def _owner_lock(self, run_id):
+        directory = self.path.with_name(self.path.name + ".queue-locks")
+        directory.mkdir(exist_ok=True)
+        lock_name = sha256(run_id.encode()).hexdigest() + ".db"
+        lock = sqlite3.connect(directory / lock_name, timeout=0)
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error:
+            lock.close()
+            raise
+        return lock
+
+    def _recover(self, db, legacy_exited=None):
+        recovered = []
+        rows = db.execute("""SELECT run_id, task_id FROM queue_runs WHERE status='running'
+                             AND (managed=1 OR run_id=?)""", (legacy_exited,)).fetchall()
+        for row in rows:
+            try:
+                lock = self._owner_lock(row["run_id"])
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    continue
+                raise
+            with closing(lock):
+                # An interrupted external write may already have taken effect.
+                result = {**dict(row), "status": "paused", "stop_reason": "needs_review",
+                          "detail": "worker_exited"}
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='tool_operations'").fetchone():
+                    result["operations"] = [dict(op) for op in db.execute(
+                        "SELECT op_id, state FROM tool_operations WHERE run_id=? ORDER BY op_id", (row["run_id"],))]
+                self._record(db, result)
+                recovered.append(row["run_id"])
+        return recovered
+
+    def recover(self, *, legacy_exited=None):
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if legacy_exited and not db.execute("""SELECT 1 FROM queue_runs WHERE run_id=?
+                    AND status='running' AND managed=0""", (legacy_exited,)).fetchone():
+                raise ValueError("该 ID 没有旧版 worker 遗留的 running 记录")
+            return self._recover(db, legacy_exited)
+
+    def claim(self, max_concurrency: int, *, executor="simulate") -> Claim | None:
+        """Hold a raw reservation on this queue instance; run_one also records its outcome."""
+        reservation = self._claim(max_concurrency, executor)
+        if reservation:
+            claim, lock = reservation
+            self._claims[claim.run_id] = lock
+            return claim
+        return None
+
+    def _claim(self, max_concurrency, executor):
         if type(max_concurrency) is not int or max_concurrency < 1:
             raise ValueError("并发上限必须是正整数")
         with closing(self._connect()) as db, db:
@@ -113,20 +217,40 @@ class TaskQueue:
             limit = db.execute("SELECT max_concurrency FROM queue_settings WHERE id = 1").fetchone()[0]
             if limit != max_concurrency:
                 raise ValueError(f"此数据库的并发上限已设为 {limit}，各 worker 必须使用同一上限")
-            rows = db.execute("""
-                UPDATE queue_runs SET status = 'running', claimed_at = ?
-                WHERE sequence = (
-                    SELECT sequence FROM queue_runs WHERE status = 'queued' ORDER BY sequence LIMIT 1
-                ) AND (SELECT COUNT(*) FROM queue_runs WHERE status = 'running') < ?
-                RETURNING run_id, task_id
-            """, (time(), limit)).fetchall()
-        return Claim(**dict(rows[0])) if rows else None
+            self._recover(db)
+            row = db.execute("""
+                SELECT run_id, task_id, root, world_url, result FROM queue_runs
+                WHERE status='queued' AND executor=:executor
+                  AND (SELECT COUNT(*) FROM queue_runs WHERE status='running') < :limit
+                  AND (:executor!='note-replay' OR NOT EXISTS (
+                      SELECT 1 FROM queue_runs WHERE status='running' AND executor='note-replay'))
+                ORDER BY ready_order LIMIT 1
+            """, {"executor": executor, "limit": limit}).fetchone()
+            if row is None:
+                return None
+            run_id = row["run_id"]
+            checkpoint = json.loads(row["result"])["checkpoint_id"] if row["result"] else None
+            lock = self._owner_lock(run_id)
+            try:
+                db.execute("""UPDATE queue_runs SET status='running', claimed_at=:now, managed=1,
+                              wait_seconds=COALESCE(wait_seconds, 0)+MAX(0,:now-ready_at)
+                              WHERE run_id=:run""", {"now": time(), "run": run_id})
+                db.commit()
+            except BaseException:
+                lock.close()
+                raise
+            return Claim(run_id, row["task_id"], checkpoint, row["root"], row["world_url"]), lock
 
-    def run_one(self, execute, *, max_concurrency: int) -> dict | None:
-        """领取一项，传入持久取消查询，并保存执行层返回的完整结果。"""
-        claim = self.claim(max_concurrency)
-        if claim is None:
-            return None
+    @staticmethod
+    def _record(db, result):
+        status, reason, run_id = result["status"], result["stop_reason"], result["run_id"]
+        payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
+        db.execute("INSERT INTO queue_segments(run_id, result) VALUES (?, ?)", (run_id, payload))
+        db.execute("""UPDATE queue_runs SET status=?, stop_reason=?, result=?, finished_at=?, managed=0
+                      WHERE run_id=? AND status='running'""",
+                   (status, reason, payload, None if status == "paused" else time(), run_id))
+
+    def _execute(self, claim, execute, executor):
         try:
             result = execute(claim, self.is_cancelled)
             status = result["status"]
@@ -134,21 +258,31 @@ class TaskQueue:
             if (result["run_id"] != claim.run_id or result["task_id"] != claim.task_id
                     or status not in EXECUTION_STATUSES or not isinstance(reason, str)):
                 raise ValueError("执行结果与领取记录不匹配")
-            payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
+            json.dumps(result, allow_nan=False)
+            return result
         except Exception as exc:
-            status = "failed"
-            reason = "executor_error"
-            payload = json.dumps({
-                "run_id": claim.run_id, "task_id": claim.task_id, "status": status,
-                "stop_reason": reason, "error_type": type(exc).__name__,
-            })
-        # 暂停释放名额，保留检查点等执行结果，留待恢复流程接线。
-        finished_at = None if status == "paused" else time()
-        with closing(self._connect()) as db:
-            db.execute("""
-                UPDATE queue_runs SET status = ?, stop_reason = ?, result = ?, finished_at = ?
-                WHERE run_id = ? AND status = 'running'
-            """, (status, reason, payload, finished_at, claim.run_id))
+            review = executor == "note-replay"
+            return {"run_id": claim.run_id, "task_id": claim.task_id, "status": "paused" if review else "failed",
+                    "stop_reason": "needs_review" if review else "executor_error", "error_type": type(exc).__name__}
+
+    def run_one(self, execute, *, max_concurrency: int, executor="simulate") -> dict | None:
+        """领取一项，传入持久取消查询，并保存执行层返回的完整结果。"""
+        reservation = self._claim(max_concurrency, executor)
+        if reservation is None:
+            return None
+        claim, lock = reservation
+        with ExitStack() as ownership:
+            ownership.callback(lock.close)
+            result = self._execute(claim, execute, executor)
+            with closing(self._connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                self._record(db, result)
+                if result["status"] == "paused" and result["stop_reason"] == "needs_approval":
+                    db.execute("""UPDATE queue_runs SET status='cancelled', stop_reason='cancelled', finished_at=?
+                                  WHERE run_id=? AND cancel_requested_at IS NOT NULL""", (time(), claim.run_id))
+                    wake_approved(db, claim.run_id)
+                # Release before the queue commit makes the resumed run claimable.
+                ownership.close()
         return self.status(claim.run_id)
 
 

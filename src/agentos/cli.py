@@ -30,13 +30,24 @@ def run_queue_command(args: argparse.Namespace) -> int:
     try:
         queue = TaskQueue(args.db)
         if args.command == "submit":
-            result = {"run_id": queue.submit(args.task_id)}
+            options = dict(root=args.root, world_url=args.world_url) if args.executor == "note-replay" else {}
+            result = {"run_id": queue.submit(args.task_id, executor=args.executor, **options)}
         elif args.command == "worker":
+            executor = "simulate" if args.simulate else "note-replay"
+            execute = simulate
+            if args.appworld_note:
+                from .note_replay import run_segment
+
+                def execute(claim, is_cancelled):
+                    return run_segment(args.db, Path(claim.root), claim.world_url, claim.run_id,
+                                       claim.checkpoint_id, is_cancelled=is_cancelled)
             result = []
-            while (record := queue.run_one(simulate, max_concurrency=args.max_concurrency)) is not None:
+            while (record := queue.run_one(execute, max_concurrency=args.max_concurrency, executor=executor)) is not None:
                 result.append(record)
                 if args.once:
                     break
+        elif args.command == "recover":
+            result = {"needs_review": queue.recover(legacy_exited=args.legacy_exited)}
         else:
             result = queue.cancel(args.id) if args.command == "cancel" else queue.status(args.id)
             if result is None:
@@ -59,12 +70,19 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument("id")
     submit = commands.add_parser("submit", help="将任务持久化入队并返回运行 ID")
     submit.add_argument("task_id")
+    submit.add_argument("--executor", choices=["simulate", "note-replay"], default="simulate")
+    submit.add_argument("--root", type=Path, default=Path(".appworld"), help="AppWorld 共用的本地环境锁目录")
+    submit.add_argument("--world-url", default="http://127.0.0.1:8901")
     status = commands.add_parser("status", help="按运行 ID 查询队列状态")
     status.add_argument("id")
     cancel = commands.add_parser("cancel", help="取消排队任务或向运行中任务请求取消")
     cancel.add_argument("id")
-    worker = commands.add_parser("worker", help="用离线模拟执行器领取队列任务")
-    worker.add_argument("--simulate", action="store_true", required=True, help="显式选择离线模拟执行")
+    recover = commands.add_parser("recover", help="释放已退出工作进程的名额，将中断的任务送交核查")
+    recover.add_argument("--legacy-exited", metavar="RUN_ID", help="确认旧版 worker 已退出，释放该旧记录")
+    worker = commands.add_parser("worker", help="顺序领取指定执行器的任务，队列为空时退出")
+    mode = worker.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--simulate", action="store_true", help="领取离线模拟任务")
+    mode.add_argument("--appworld-note", action="store_true", help="在 AppWorld 回放笔记任务，无需模型密钥")
     worker.add_argument("--max-concurrency", type=int, default=1, help="同一数据库的工作并发上限")
     worker.add_argument("--once", action="store_true", help="至多执行一项")
     baseline = commands.add_parser("baseline", help="运行 AppWorld 训练或开发任务并取得官方评分")
@@ -83,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     approval.add_argument("op_id")
     approval.add_argument("digest", help="工具返回 pending 时显示的请求摘要")
     args = parser.parse_args(argv)
-    if args.command in {"submit", "status", "cancel", "worker"}:
+    if args.command in {"submit", "status", "cancel", "worker", "recover"}:
         return run_queue_command(args)
     if args.command == "approve":
         from .tool_gate import approve

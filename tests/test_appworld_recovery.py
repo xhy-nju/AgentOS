@@ -217,6 +217,55 @@ def test_approved_note_workflow_across_processes(tmp_path):
     print(f"Approved B2 run={run_id} writes=[0, 1] model=7 tools=8 score=8/8")
 
 
+@pytest.mark.skipif(not os.getenv("AGENTOS_TEST_WORLD_OUTPUTS"), reason="requires local AppWorld request logs")
+def test_queued_notes_share_one_slot_and_resume_from_cli(tmp_path):
+    """Two distinct runs of the official task share a single worker slot."""
+    cli = shutil.which("agentos", path=str(Path(sys.executable).parent))
+    assert cli
+    command = [cli, "--db", str(tmp_path / "queue.db")]
+    outputs = Path(os.environ["AGENTOS_TEST_WORLD_OUTPUTS"])
+    task_id = "cf6abd2_1"
+
+    def call(*args, parse=True):
+        process = subprocess.run([*command, *args], capture_output=True, encoding="utf-8",
+                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        assert process.returncode == 0, process.stderr or process.stdout
+        return json.loads(process.stdout) if parse else None
+
+    submit = ["submit", task_id, "--executor", "note-replay", "--root", str(tmp_path / "world"),
+              "--world-url", os.getenv("AGENTOS_TEST_WORLD_URL", "http://127.0.0.1:8901")]
+    runs = [call(*submit)["run_id"] for _ in range(2)]
+    worker = ["worker", "--appworld-note", "--once"]
+    assert call("worker", "--simulate") == []
+
+    approvals = []
+    for run_id in runs:
+        paused, = call(*worker)
+        assert (paused["run_id"], paused["status"], paused["stop_reason"]) == (run_id, "paused", "needs_approval")
+        result = paused["result"]
+        assert result["stats"]["model_calls"] == result["stats"]["tool_calls"] == 5
+        assert note_update_paths(outputs, task_id, result["experiment"]) == []
+        approvals.append(["approve", run_id, result["operation_id"], json.loads(result["detail"])["digest"]])
+    assert call(*worker) == []
+    assert call("status", runs[0])["status"] == "paused"
+    for approval in approvals:
+        call(*approval, parse=False)
+        call(*approval, parse=False)
+    assert call("worker", "--simulate") == []
+    for run_id in runs:
+        record, = call(*worker)
+        assert record["run_id"] == run_id and record["status"] == "completed"
+        before, after = record["segments"]
+        assert after["restored"] and before["operation_id"] and before["checkpoint_id"]
+        assert after["stats"]["model_calls"] == 7 and after["stats"]["tool_calls"] == 8
+        assert after["remaining"]["model_calls"] == after["remaining"]["tool_calls"] == 0
+        assert after["score"] == {"success": True, "passed": 8, "total": 8}
+        assert [note_update_paths(outputs, task_id, segment["experiment"]) for segment in (before, after)] == [
+            [], ["/simple_note/notes/318"]]
+        print(f"Queue run={run_id} writes=[0,1] model=7 tools=8 score=8/8")
+    assert call(*worker) == []
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--b2-worker"]:
         b2_worker(*sys.argv[2:])

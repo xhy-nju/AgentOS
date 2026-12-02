@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from agentos.baseline import run_baseline
 from agentos.tool_gate import approve
-from appworld_note_approval import LIMITS, NOTE_ID, TASK, replay_decision, run_segment
+from agentos.note_replay import LIMITS, NOTE_ID, TASK, replay_decision, run_segment
 
 
 MODES = ("b0", "b1", "b2")
