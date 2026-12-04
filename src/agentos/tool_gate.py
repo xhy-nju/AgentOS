@@ -103,7 +103,7 @@ class NoteGate:
             return None, False
         return all(note[k] == v for k, v in changes.items()), False
 
-    def execute(self, op_id, name, arguments, *, reconcile=False):
+    def execute(self, op_id, name, arguments, *, reconcile=False, preauthorized=False):
         """Reuse op_id on resume. Reconcile only after reclaiming an inactive worker."""
         try:
             args = json.loads(arguments)
@@ -126,7 +126,10 @@ class NoteGate:
                 or not changes.keys() <= {"title", "content"} or not all(isinstance(v, str) for v in changes.values())):
             return Outcome("denied", "Action or parameters outside permitted scope")
 
-        digest = hashlib.sha256(encode([self.run_id, op_id, self.environment_id, name, args]).encode()).hexdigest()
+        binding = [self.run_id, op_id, self.environment_id, name, args]
+        if preauthorized:
+            binding.append("host-preauthorized")
+        digest = hashlib.sha256(encode(binding).encode()).hexdigest()
         request = {"api": "simple_note.update_note", "note_id": params["note_id"], "changes": changes}
         key = (self.run_id, op_id)
         with closing(connect(self.path)) as db:
@@ -136,14 +139,18 @@ class NoteGate:
             if row is None:
                 if reconcile:
                     return Outcome("needs_review", "Missing write intent")
-                # Read on the approval turn. The approved turn has one request left for the write.
-                matches, timed_out = self._matches(identity, changes)
-                attempted = True
+                # A preauthorized standard trial sends only the write. If its response
+                # is lost there is no pre-write observation to justify automatic recovery.
+                matches = None
+                if not preauthorized:
+                    matches, timed_out = self._matches(identity, changes)
+                    attempted = True
                 db.execute("""INSERT OR IGNORE INTO tool_operations
                               (run_id, op_id, digest, request, state, observed_difference)
-                              VALUES (?, ?, ?, ?, 'pending', ?)""", (*key, digest, encode(request), matches is False))
+                              VALUES (?, ?, ?, ?, ?, ?)""",
+                           (*key, digest, encode(request), "approved" if preauthorized else "pending", matches is False))
                 row = db.execute(lookup, key).fetchone()
-                if row["digest"] == digest:
+                if not preauthorized and row["digest"] == digest:
                     return Outcome("pending", {**request, "digest": digest}, attempted, timed_out)
             if row["digest"] != digest:
                 return Outcome("needs_review", "Operation bound to different request or environment", attempted, timed_out)
@@ -181,7 +188,7 @@ class NoteGate:
             return Outcome("needs_review", "Write outcome unknown", attempted, timed_out)
 
 
-def note_dispatch(path, *, owner_run_id, environment_id, note_ids, notes=None):
+def note_dispatch(path, *, owner_run_id, environment_id, note_ids, notes=None, preauthorized=False):
     """Build a runtime dispatch for one exclusively owned note scope.
 
     Supply SimulatedNotes for execute_claimed_run. execute_appworld_claim supplies
@@ -203,7 +210,7 @@ def note_dispatch(path, *, owner_run_id, environment_id, note_ids, notes=None):
         gate = NoteGate(path, run_id, environment_id, scope, tool)
         function = call["function"]
         result = gate.execute(operation_id, function["name"], function["arguments"],
-                              reconcile=previous_wait == "needs_review")
+                              reconcile=previous_wait == "needs_review", preauthorized=preauthorized)
         kind = {"done": "ok", "failed": "failed", "pending": "needs_approval", "denied": "denied",
                 "needs_review": "needs_review"}[result.status]
         content = result.value if isinstance(result.value, str) else encode(result.value)

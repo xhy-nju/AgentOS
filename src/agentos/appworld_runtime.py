@@ -14,11 +14,17 @@ from .runtime import Limits, execute_claimed_run
 
 
 def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, world_url: str,
-                           limits: Limits, model_call, dispatch, is_cancelled,
+                           limits: Limits, model_call, is_cancelled, dispatch=None, tool_grants=None,
                            checkpoint_id: str | None = None, reserve_tokens=None) -> dict:
-    """Worker entry. The gateway receives the active world as an extra keyword."""
+    """Use a task-indexed grant for model-driven runs, or an explicit test/replay gateway."""
     if not re.fullmatch(r"[a-f0-9]{32}", run_id):
         raise ValueError("AppWorld run ID must be a UUID in hex format")
+    if (dispatch is None) == (tool_grants is None):
+        raise ValueError("Supply exactly one of dispatch and tool_grants")
+    allowed_apis = None
+    if tool_grants is not None:
+        from .task_tools import build_task_tools
+        dispatch, allowed_apis = build_task_tools(db, run_id=run_id, task_id=task_id, tool_grants=tool_grants)
     # AppWorld initialize erases an existing experiment of the same name.
     # A fresh segment even on a duplicate or stale claim keeps earlier evidence intact.
     experiment = f"agentos-{run_id}-segment-{uuid4().hex}"
@@ -34,6 +40,9 @@ def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, w
             docs.raise_for_status()
             world.docs = docs.json()
             world.docs.pop("admin", None)
+            if allowed_apis is not None:
+                world.docs = {app: {api: spec for api, spec in world.docs[app].items() if api in names}
+                              for app, names in allowed_apis.items() if app in world.docs}
             result = execute_claimed_run(
                 run_id=run_id, db=db, world=world, task=task, experiment=experiment, limits=limits,
                 model_call=model_call, dispatch=partial(dispatch, world=world), is_cancelled=is_cancelled,
