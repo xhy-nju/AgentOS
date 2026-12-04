@@ -8,15 +8,9 @@ from urllib.parse import urlsplit
 
 from .appworld_runtime import execute_appworld_claim
 from .baseline import decide, model_client, model_settings, select_task, tool_observation
-from .note_workflow import NOTE_ID, NOTE_TASK, scoped_app_dispatch
+from .note_workflow import NOTE_ID, scoped_app_dispatch
+from .pilot import MAX_OUTPUT_TOKENS, SPOTIFY_READS, pilot_app, pilot_apis
 from .runtime import Limits, ToolReply
-
-
-# Host-side authorizations for the two pilot tasks. The model sees only the
-# official instruction and scoped API catalog, never a replay or a target answer.
-PROFILES = {NOTE_TASK: "simple_note", "82e2fac_1": "spotify"}
-SPOTIFY_READS = ("show_playlist_library", "search_playlists", "show_playlist", "show_playlist_privates",
-                 "search_songs", "show_song", "show_song_privates")
 
 
 def current_model(*, needs_key):
@@ -43,20 +37,17 @@ class OnlineConfig:
     @classmethod
     def for_task(cls, task_id, root, split, max_steps, max_tools, max_seconds):
         select_task(Path(root), split, task_id)
-        if task_id not in PROFILES:
-            raise ValueError("此任务尚无 B2 在线工具授权配置")
+        app = pilot_app(task_id)
         Limits(max_steps, max_tools, max_seconds)
         model, base, _ = current_model(needs_key=False)
-        return cls(model, base, split, PROFILES[task_id], max_steps, max_tools, max_seconds)
+        return cls(model, base, split, app, max_steps, max_tools, max_seconds)
 
 
 def execute_online(claim, is_cancelled, *, db, client, model, base):
     config = OnlineConfig(**claim.online_config)
-    if (config.model, config.base_url, config.profile) != (model, base, PROFILES.get(claim.task_id)):
+    if (config.model, config.base_url, config.profile) != (model, base, pilot_app(claim.task_id)):
         raise ValueError("模型或授权配置与提交时不一致")
     note = config.profile == "simple_note"
-    apis = {"supervisor": ("show_account_passwords", "complete_task"),
-            config.profile: ("login", "search_notes", "show_note", "update_note") if note else ("login", *SPOTIFY_READS)}
     gateway = scoped_app_dispatch(db, owner_run_id=claim.run_id, task_id=claim.task_id, app_name=config.profile,
                                   note_id=NOTE_ID if note else None, read_apis=() if note else SPOTIFY_READS)
 
@@ -73,9 +64,10 @@ def execute_online(claim, is_cancelled, *, db, client, model, base):
     result = execute_appworld_claim(
         run_id=claim.run_id, task_id=claim.task_id, db=db, root=Path(claim.root), world_url=claim.world_url,
         limits=Limits(config.max_steps, config.max_tools, config.max_seconds), model_call=partial(decide, client, model),
-        dispatch=dispatch, is_cancelled=is_cancelled, checkpoint_id=claim.checkpoint_id, allowed_apis=apis,
+        dispatch=dispatch, is_cancelled=is_cancelled, checkpoint_id=claim.checkpoint_id,
+        allowed_apis=pilot_apis(claim.task_id),
     )
-    result.update(model=model, split=config.split, profile=config.profile)
+    result.update(model=model, split=config.split, profile=config.profile, max_output_tokens=MAX_OUTPUT_TOKENS)
     return result
 
 

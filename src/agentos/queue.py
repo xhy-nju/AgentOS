@@ -9,6 +9,7 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
+from .pilot import MAX_STEPS, MAX_TOOLS
 
 EXECUTION_STATUSES = {"paused", "completed", "stopped", "cancelled", "failed", "denied"}
 
@@ -94,7 +95,7 @@ class TaskQueue:
         return db
 
     def submit(self, task_id: str, *, executor="simulate", root=None, world_url=None, split="train",
-               max_steps=18, max_tools=32, max_seconds=180) -> str:
+               max_steps=MAX_STEPS, max_tools=MAX_TOOLS, max_seconds=180) -> str:
         if not task_id.strip():
             raise ValueError("任务 ID 不能为空")
         online_config = None

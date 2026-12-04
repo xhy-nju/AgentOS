@@ -13,6 +13,8 @@ from uuid import uuid4
 from dotenv import load_dotenv
 import httpx
 
+from .pilot import MAX_OUTPUT_TOKENS, pilot_apis
+
 
 def function(name, description, properties):
     return {"type": "function", "function": {
@@ -41,6 +43,16 @@ class AppWorldSession:
         response = self.client.post(endpoint, json={"task_id": self.task_id, **fields})
         response.raise_for_status()
         return response.json()["output"]
+
+    def load_api_docs(self, allowed_apis=None):
+        response = self.client.get("/api_docs")
+        response.raise_for_status()
+        docs = response.json()
+        docs.pop("admin", None)
+        if allowed_apis is not None:
+            docs = {app: {api: spec for api, spec in docs[app].items() if api in names}
+                    for app, names in allowed_apis.items() if app in docs}
+        self.docs = docs
 
     def tool(self, name, arguments):
         args = json.loads(arguments)
@@ -72,7 +84,7 @@ class AppWorldSession:
 
 def decide(client, model, messages):
     response = client.post("chat/completions", json={
-        "model": model, "messages": messages, "tools": TOOLS, "max_tokens": 2048,
+        "model": model, "messages": messages, "tools": TOOLS, "max_tokens": MAX_OUTPUT_TOKENS,
     })
     response.raise_for_status()
     body = response.json()
@@ -167,6 +179,7 @@ def select_task(root, split, task_id):
 
 def run_baseline(args, run_id, previous=None, *, replay=None):
     task_id = select_task(args.root, args.split, args.task_id)
+    allowed_apis = pilot_apis(task_id) if getattr(args, "pilot", False) else None
     if replay is None:
         model, base, key = model_settings()
         if args.max_steps and not all((model, base, key)):
@@ -179,6 +192,8 @@ def run_baseline(args, run_id, previous=None, *, replay=None):
     result = {"task_id": task_id, "split": args.split, "model": model if args.max_steps else None, "score": None,
               "experiment": f"agentos-{run_id}", "max_steps": args.max_steps,
               "max_tools": args.max_tools, "stats": stats}
+    if allowed_apis is not None:
+        result.update(pilot=True, mode=args.mode, max_output_tokens=MAX_OUTPUT_TOKENS)
     if args.mode == "b1":
         stats["read_retries"] = 0
         result.update(mode="b1", root=str(args.root.resolve()), world_url=args.world_url,
@@ -203,10 +218,7 @@ def run_baseline(args, run_id, previous=None, *, replay=None):
         try:
             result["stop_reason"] = "step_budget"
             if args.max_steps:
-                response = client.get("/api_docs")
-                response.raise_for_status()
-                world.docs = response.json()
-                world.docs.pop("admin", None)
+                world.load_api_docs(allowed_apis)
                 client_context = nullcontext() if replay is not None else model_client(base, key)
                 with client_context as llm:
                     model_call = replay if replay is not None else partial(decide, llm, model)

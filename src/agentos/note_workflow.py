@@ -5,10 +5,10 @@ from hashlib import sha256
 import json
 
 from .baseline import appworld_execution_failed
+from .pilot import NOTE_TASK
 from .runtime import ToolReply
 from .tool_gate import connect, decode_world_output, encode, has_completed_note_update, note_dispatch
 
-NOTE_TASK = "cf6abd2_1"
 NOTE_ID = 318  # Host-selected authorization for the training note.
 
 

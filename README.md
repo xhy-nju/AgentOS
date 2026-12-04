@@ -100,6 +100,18 @@ uv run --locked agentos --db $db status $id
 - **和王嘉乐对接工具。** 在线入口向模型提供本题可用的工具目录、参数说明和执行接口。笔记场景沿用宿主授权的笔记 318 和人工审批，Spotify 限定为登录、指定的只读查询和提交答案。胡在做三组正式比较前，需核对 B0/B1/B2 的可见工具、授权及交互条件。[在线工作进程](src/agentos/online.py) · [授权入口](src/agentos/note_workflow.py)
 - **零费用复跑。** 运行 `uv run --locked pytest -q -s tests/test_online_worker.py`。在启动本机 AppWorld 后，将 `AGENTOS_TEST_WORLD_URL` 设为服务地址，将 `AGENTOS_TEST_WORLD_OUTPUTS` 设为该服务的 `experiments/outputs` 目录，可启用两道题的跨进程用例。测试显式使用本地模型替身。笔记用例核对审批前后各段的写入次数，Spotify 用例故意提交错误答案以核对失败计分。
 
+## 三种模式的免费预检
+
+在仓库根目录运行这一条命令即可复核首轮两道训练题。它会让 B0、B1、B2 分别启动同一任务，在本机截取发给替身模型的请求，逐项比较任务指令、系统提示、工具列表、登录接口说明和请求预算。设置 `AGENTOS_TEST_WORLD_URL` 后会读取本机 AppWorld 的真实工具说明，未设置时使用测试数据。
+
+```powershell
+uv run --locked pytest -q tests/test_online_worker.py -k pilot_preflight
+```
+
+胡润泽在准备批量脚本时，B0/B1 使用 `baseline --pilot --mode b0` 或 `baseline --pilot --mode b1`，并带上 `--task-id` 指定笔记题 `cf6abd2_1` 或 Spotify 题 `82e2fac_1`。B2 使用上节的 `submit --executor online` 及 `worker --online`。三者默认每题最多 18 次模型请求、32 次工具调用，每次请求最多 2048 个输出 token。如果显式改过调用上限，请在三组记录中核对实际值。
+
+**正式对照前还有两项要统一。** 徐航宇与王嘉乐需对齐三组对账号、查询结果和写入目标的授权，以及笔记修改是否需要人工参与。目前 B2 会限制资源和审批写入。徐航宇与胡润泽还需统一运行时限和工具计数方式。当前 B2 默认限时 180 秒，且拒绝执行的操作可能不计入工具次数；B0/B1 没有同样的总时限，并按请求计数。这些差异会影响成功率和预算耗尽率。免费预检只执行工具发现，任务成绩留给后续单独组织的在线实验。
+
 ## 用 B1 暂停并恢复笔记任务
 
 保持 AppWorld 服务运行，并配置模型 API。在第二个终端执行下方第一条命令。模型首次成功更新笔记后，程序输出 `status: paused` 和运行 ID，此时可以关闭这个终端。重新打开终端、进入仓库根目录，用同一个 ID 继续执行和查看最终评分。

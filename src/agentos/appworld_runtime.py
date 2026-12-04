@@ -30,13 +30,7 @@ def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, w
         result = None
         try:
             world.supervisor_email = (task.get("supervisor") or {}).get("email")
-            docs = client.get("/api_docs")
-            docs.raise_for_status()
-            world.docs = docs.json()
-            world.docs.pop("admin", None)
-            if allowed_apis is not None:
-                world.docs = {app: {api: spec for api, spec in world.docs[app].items() if api in apis}
-                              for app, apis in allowed_apis.items() if app in world.docs}
+            world.load_api_docs(allowed_apis)
             result = execute_claimed_run(
                 run_id=run_id, db=db, world=world, task=task, experiment=experiment, limits=limits,
                 model_call=model_call, dispatch=partial(dispatch, world=world), is_cancelled=is_cancelled,
