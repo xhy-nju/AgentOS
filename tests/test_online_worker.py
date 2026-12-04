@@ -34,6 +34,86 @@ def dataset(root):
     (manifests / "train.txt").write_text(f"{NOTE}\n{QUERY}\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize(("task", "app", "expected_business_apis"), [
+    (NOTE, "simple_note", {"login", "search_notes", "show_note", "update_note"}),
+    (QUERY, "spotify", {"login", "show_playlist_library", "search_playlists", "show_playlist",
+                       "show_playlist_privates", "search_songs", "show_song", "show_song_privates"}),
+])
+def test_pilot_preflight(tmp_path, monkeypatch, capsys, task, app, expected_business_apis):
+    """Compare what reaches the model in all three modes before executing any business API."""
+    dataset(tmp_path)
+    world_url = os.getenv("AGENTOS_TEST_WORLD_URL") or "http://world.invalid"
+    model_url = "http://pilot-model.invalid/v1"
+    monkeypatch.setenv("LLM_BASE_URL", model_url)
+    monkeypatch.setenv("LLM_MODEL_ID", "offline-pilot")
+    monkeypatch.setenv("LLM_API_KEY", "fixture")
+    requests = []
+    supervisor_apis = {"show_account_passwords", "complete_task"}
+
+    def model(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        message = {"role": "assistant", "content": "End of catalog check."}
+        if len(body["messages"]) == 2:
+            calls = [call_tool("list_apis", app=name)["tool_calls"][0] for name in (app, "supervisor")]
+            calls[1]["id"] = "supervisor-list"
+            calls.extend(call_tool("describe_api", app=app, api="login")["tool_calls"])
+            message = {"role": "assistant", "tool_calls": calls}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    def fake_world(request):
+        spec = {"description": "offline API", "parameters": []}
+        docs = {app: dict.fromkeys(expected_business_apis | {"delete_account"}, spec),
+                "supervisor": dict.fromkeys(supervisor_apis | {"unrelated"}, spec),
+                "admin": {}, "venmo": {}}
+        responses = {"/initialize": {"output": {"instruction": "Explore the task catalog."}}, "/api_docs": docs,
+                     "/evaluate": {"output": {"success": False, "passes": [], "num_tests": 1}},
+                     "/close": {"output": None}}
+        return httpx.Response(200, json=responses[request.url.path])
+
+    client = httpx.Client
+
+    def local_client(*, base_url, **kwargs):
+        if base_url.rstrip("/") == model_url:
+            return client(base_url=base_url, transport=httpx.MockTransport(model), **kwargs)
+        assert base_url == world_url
+        if world_url == "http://world.invalid":
+            kwargs["transport"] = httpx.MockTransport(fake_world)
+        return client(base_url=base_url, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", local_client)
+    db_args = ["--db", str(tmp_path / "pilot.sqlite3")]
+    world_args = ["--root", str(tmp_path), "--world-url", world_url]
+    traces = []
+    for mode in ("b0", "b1", "b2"):
+        requests.clear()
+        if mode == "b2":
+            assert main([*db_args, "submit", task, "--executor", "online", *world_args]) == 0
+            run_id = json.loads(capsys.readouterr().out)["run_id"]
+            assert main([*db_args, "worker", "--online", "--once"]) == 0
+            record, = json.loads(capsys.readouterr().out)
+            assert record["run_id"] == run_id
+            limits = record["online_config"]
+        else:
+            # Catalog discovery alone cannot earn a passing official grade.
+            assert main([*db_args, "baseline", "--pilot", "--mode", mode, "--task-id", task, *world_args]) == 1
+            record = json.loads(capsys.readouterr().out)
+            limits = record["result"]
+        result = record["result"]
+        assert (limits["max_steps"], limits["max_tools"], result["max_output_tokens"]) == (18, 32, 2048)
+        assert result["stop_reason"] == "model_stopped" and result["score"]["success"] is False
+        assert result["stats"]["model_calls"] == len(requests) == 2 and result["stats"]["tool_calls"] == 3
+        traces.append(requests.copy())
+    assert traces[0] == traces[1] == traces[2]
+    first, second = traces[0]
+    assert first["model"] == "offline-pilot" and first["max_tokens"] == 2048
+    assert set(t["function"]["name"] for t in first["tools"]) == {"list_apis", "describe_api", "call_api"}
+    assert "instruction" in json.loads(first["messages"][1]["content"])
+    app_names, supervisor_names, login = [json.loads(m["content"]) for m in second["messages"] if m["role"] == "tool"]
+    assert set(app_names) == expected_business_apis and set(supervisor_names) == supervisor_apis
+    assert login["description"] and "parameters" in login
+
+
 @pytest.mark.parametrize(("task", "app"), [(NOTE, "simple_note"), (QUERY, "spotify")])
 def test_cli_online_budget_identity_and_official_score(tmp_path, monkeypatch, capsys, task, app):
     dataset(tmp_path)
