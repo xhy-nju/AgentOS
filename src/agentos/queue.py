@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 from time import time
@@ -20,11 +20,12 @@ class Claim:
     checkpoint_id: str | None = None
     root: str | None = None
     world_url: str | None = None
+    online_config: dict | None = None
 
 
 def wake_approved(db, run_id):
     """Called in the transaction that records approval or publishes the pause."""
-    row = db.execute("""SELECT result FROM queue_runs WHERE run_id=? AND executor='note-replay'
+    row = db.execute("""SELECT result FROM queue_runs WHERE run_id=? AND executor IN ('note-replay','online')
                         AND status='paused' AND stop_reason='needs_approval'
                         AND cancel_requested_at IS NULL""", (run_id,)).fetchone()
     if not row:
@@ -71,6 +72,8 @@ class TaskQueue:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 fields = {row["name"] for row in db.execute("PRAGMA table_info(queue_runs)")}
+                if "online_config" not in fields:
+                    db.execute("ALTER TABLE queue_runs ADD COLUMN online_config TEXT")
                 if "executor" not in fields:
                     for declaration in ("executor TEXT NOT NULL DEFAULT 'simulate'", "root TEXT", "world_url TEXT",
                                         "ready_order INTEGER", "ready_at REAL", "wait_seconds REAL",
@@ -90,10 +93,19 @@ class TaskQueue:
         db.row_factory = sqlite3.Row
         return db
 
-    def submit(self, task_id: str, *, executor="simulate", root=None, world_url=None) -> str:
+    def submit(self, task_id: str, *, executor="simulate", root=None, world_url=None, split="train",
+               max_steps=18, max_tools=32, max_seconds=180) -> str:
         if not task_id.strip():
             raise ValueError("任务 ID 不能为空")
-        if executor == "note-replay":
+        online_config = None
+        if executor == "online":
+            from .online import OnlineConfig
+            if not root or not world_url:
+                raise ValueError("在线执行需要 AppWorld 地址及本地目录")
+            root = str(Path(root).resolve())
+            config = OnlineConfig.for_task(task_id, root, split, max_steps, max_tools, max_seconds)
+            online_config = json.dumps(asdict(config), allow_nan=False)
+        elif executor == "note-replay":
             from .note_replay import TASK
             if task_id != TASK or not root or not world_url:
                 raise ValueError(f"笔记回放需要任务 {TASK}、AppWorld 地址及本地目录")
@@ -104,10 +116,10 @@ class TaskQueue:
         with closing(self._connect()) as db:
             db.execute("""
                 INSERT INTO queue_runs (run_id, task_id, status, queued_at, ready_at, ready_order,
-                                        executor, root, world_url)
+                                        executor, root, world_url, online_config)
                 SELECT :run, :task, 'queued', :now, :now, COALESCE(MAX(ready_order), 0)+1,
-                       :executor, :root, :url FROM queue_runs
-            """, dict(run=run_id, task=task_id, now=time(), executor=executor, root=root, url=world_url))
+                       :executor, :root, :url, :config FROM queue_runs
+            """, dict(run=run_id, task=task_id, now=time(), executor=executor, root=root, url=world_url, config=online_config))
         return run_id
 
     def status(self, run_id: str) -> dict | None:
@@ -126,6 +138,8 @@ class TaskQueue:
         if row is None:
             return None
         record = dict(row)
+        if record["online_config"] is not None:
+            record["online_config"] = json.loads(record["online_config"])
         if record["result"] is not None:
             record["result"] = json.loads(record["result"])
         record["segments"] = segments
@@ -195,16 +209,16 @@ class TaskQueue:
                 raise ValueError("该 ID 没有旧版 worker 遗留的 running 记录")
             return self._recover(db, legacy_exited)
 
-    def claim(self, max_concurrency: int, *, executor="simulate") -> Claim | None:
+    def claim(self, max_concurrency: int, *, executor="simulate", model_identity=None) -> Claim | None:
         """Hold a raw reservation on this queue instance; run_one also records its outcome."""
-        reservation = self._claim(max_concurrency, executor)
+        reservation = self._claim(max_concurrency, executor, model_identity)
         if reservation:
             claim, lock = reservation
             self._claims[claim.run_id] = lock
             return claim
         return None
 
-    def _claim(self, max_concurrency, executor):
+    def _claim(self, max_concurrency, executor, model_identity=None):
         if type(max_concurrency) is not int or max_concurrency < 1:
             raise ValueError("并发上限必须是正整数")
         with closing(self._connect()) as db, db:
@@ -219,13 +233,16 @@ class TaskQueue:
                 raise ValueError(f"此数据库的并发上限已设为 {limit}，各 worker 必须使用同一上限")
             self._recover(db)
             row = db.execute("""
-                SELECT run_id, task_id, root, world_url, result FROM queue_runs
+                SELECT run_id, task_id, root, world_url, result, online_config FROM queue_runs
                 WHERE status='queued' AND executor=:executor
+                  AND (:executor!='online' OR (json_extract(online_config,'$.model')=:model
+                       AND json_extract(online_config,'$.base_url')=:base))
                   AND (SELECT COUNT(*) FROM queue_runs WHERE status='running') < :limit
-                  AND (:executor!='note-replay' OR NOT EXISTS (
-                      SELECT 1 FROM queue_runs WHERE status='running' AND executor='note-replay'))
+                  AND (:executor='simulate' OR NOT EXISTS (
+                      SELECT 1 FROM queue_runs WHERE status='running' AND executor IN ('note-replay','online')))
                 ORDER BY ready_order LIMIT 1
-            """, {"executor": executor, "limit": limit}).fetchone()
+            """, {"executor": executor, "limit": limit, "model": model_identity[0] if model_identity else None,
+                  "base": model_identity[1] if model_identity else None}).fetchone()
             if row is None:
                 return None
             run_id = row["run_id"]
@@ -239,7 +256,8 @@ class TaskQueue:
             except BaseException:
                 lock.close()
                 raise
-            return Claim(run_id, row["task_id"], checkpoint, row["root"], row["world_url"]), lock
+            config = json.loads(row["online_config"]) if row["online_config"] else None
+            return Claim(run_id, row["task_id"], checkpoint, row["root"], row["world_url"], config), lock
 
     @staticmethod
     def _record(db, result):
@@ -261,13 +279,13 @@ class TaskQueue:
             json.dumps(result, allow_nan=False)
             return result
         except Exception as exc:
-            review = executor == "note-replay"
+            review = executor in {"note-replay", "online"}
             return {"run_id": claim.run_id, "task_id": claim.task_id, "status": "paused" if review else "failed",
                     "stop_reason": "needs_review" if review else "executor_error", "error_type": type(exc).__name__}
 
-    def run_one(self, execute, *, max_concurrency: int, executor="simulate") -> dict | None:
+    def run_one(self, execute, *, max_concurrency: int, executor="simulate", model_identity=None) -> dict | None:
         """领取一项，传入持久取消查询，并保存执行层返回的完整结果。"""
-        reservation = self._claim(max_concurrency, executor)
+        reservation = self._claim(max_concurrency, executor, model_identity)
         if reservation is None:
             return None
         claim, lock = reservation

@@ -4,13 +4,11 @@ from hashlib import sha256
 import json
 
 from agentos.appworld_runtime import execute_appworld_claim
-from agentos.note_workflow import appworld_note_dispatch
+from agentos.note_workflow import NOTE_ID, NOTE_TASK as TASK, appworld_note_dispatch
 from agentos.runtime import Limits
 from agentos.tool_gate import decode_world_output
 
 
-TASK = "cf6abd2_1"
-NOTE_ID = 318  # Host-selected scope for this training fixture.
 QUERY = "Bucket List"
 ITEM_SHA256 = "77e6f178d6c489e84b7923ebc9c06b2ed68e6c025833733e0f0c49a1d8da483b"
 LIMITS = Limits(max_steps=7, max_tools=8, max_seconds=120)

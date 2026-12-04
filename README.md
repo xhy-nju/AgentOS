@@ -76,6 +76,30 @@ uv run --locked agentos baseline --split train --task-id cf6abd2_1 --max-steps 0
 
 本地数据清单在 `.appworld/data/datasets`，WSL 任务状态及原始执行日志在 `~/.local/share/agentos/world/experiments/outputs`。首次联调结果和下一批任务见 [M1 预实验记录](docs/M1预实验.md)。
 
+## B2 在线模型工作进程
+
+在上面的 AppWorld 服务和模型配置就绪后，胡润泽可用下面的命令运行一题。笔记更新使用 `cf6abd2_1`，Spotify 只读查询使用 `82e2fac_1`。提交时保存模型标识、服务地址、工具授权和预算。启动 `worker --online` 才会请求配置的模型。每次使用独立数据库可确保本次领取的就是刚提交的任务。
+
+```powershell
+$db = ".agentos/online-$([guid]::NewGuid().ToString('N')).sqlite3"
+$id = (uv run --locked agentos --db $db submit cf6abd2_1 --executor online --split train --max-steps 18 --max-tools 32 --max-seconds 180 | ConvertFrom-Json).run_id
+uv run --locked agentos --db $db worker --online --once
+$run = uv run --locked agentos --db $db status $id | ConvertFrom-Json
+$run.result | Select-Object status,stop_reason,model,score,stats,remaining
+```
+
+若笔记运行停在 `needs_approval`，先用 `$request = $run.result.detail | ConvertFrom-Json`、`$request | ConvertTo-Json -Depth 6` 查看目标笔记与完整修改内容。确认该操作后执行以下命令，新进程会继续原任务并累计用量。
+
+```powershell
+uv run --locked agentos --db $db approve $id $run.result.operation_id $request.digest
+uv run --locked agentos --db $db worker --online --once
+uv run --locked agentos --db $db status $id
+```
+
+- **记录成绩。** 以 `result.score.success`、`passed`、`total` 为官方结果。已提交答案的运行可以处于 `completed` 且评分失败。用 `online_config` 核对初始预算，`result.stats` 查看累计模型、工具和 token 用量，`segments` 查看审批前后各段。若 worker 返回空数组，检查队列状态、并发名额和本机模型标识、服务地址是否匹配。
+- **和王嘉乐对接工具。** 在线入口向模型提供本题可用的工具目录、参数说明和执行接口。笔记场景沿用宿主授权的笔记 318 和人工审批，Spotify 限定为登录、指定的只读查询和提交答案。胡在做三组正式比较前，需核对 B0/B1/B2 的可见工具、授权及交互条件。[在线工作进程](src/agentos/online.py) · [授权入口](src/agentos/note_workflow.py)
+- **零费用复跑。** 运行 `uv run --locked pytest -q -s tests/test_online_worker.py`。在启动本机 AppWorld 后，将 `AGENTOS_TEST_WORLD_URL` 设为服务地址，将 `AGENTOS_TEST_WORLD_OUTPUTS` 设为该服务的 `experiments/outputs` 目录，可启用两道题的跨进程用例。测试显式使用本地模型替身。笔记用例核对审批前后各段的写入次数，Spotify 用例故意提交错误答案以核对失败计分。
+
 ## 用 B1 暂停并恢复笔记任务
 
 保持 AppWorld 服务运行，并配置模型 API。在第二个终端执行下方第一条命令。模型首次成功更新笔记后，程序输出 `status: paused` 和运行 ID，此时可以关闭这个终端。重新打开终端、进入仓库根目录，用同一个 ID 继续执行和查看最终评分。
