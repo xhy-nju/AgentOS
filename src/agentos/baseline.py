@@ -79,6 +79,15 @@ def decide(client, model, messages):
     return body["choices"][0]["message"], body.get("usage") or {}
 
 
+def model_settings():
+    load_dotenv(Path(".env"), override=False, interpolate=False)
+    return os.getenv("LLM_MODEL_ID"), os.getenv("LLM_BASE_URL"), os.getenv("LLM_API_KEY")
+
+
+def model_client(base, key):
+    return httpx.Client(base_url=base.rstrip("/") + "/", timeout=120, headers={"Authorization": f"Bearer {key}"})
+
+
 def initial_messages(world, task):
     return [
         {"role": "system", "content": (
@@ -143,19 +152,23 @@ def drive(world, task, model_call, steps, tool_limit, stats):
     return "step_budget"
 
 
-def run_baseline(args, run_id, previous=None, *, replay=None):
-    ids = (args.root / "data" / "datasets" / f"{args.split}.txt").read_text().splitlines()
+def select_task(root, split, task_id):
+    if split not in {"train", "dev"}:
+        raise ValueError("Only train and dev splits are supported")
+    ids = (root / "data" / "datasets" / f"{split}.txt").read_text().splitlines()
     ids = [line.strip() for line in ids if line.strip()]
     if not ids:
-        raise ValueError(f"Empty task manifest: {args.split}")
-    task_id = args.task_id or ids[0]
+        raise ValueError(f"Empty task manifest: {split}")
+    task_id = task_id or ids[0]
     if task_id not in ids:
-        raise ValueError(f"Task ID must belong to {args.split}.")
+        raise ValueError(f"Task ID must belong to {split}.")
+    return task_id
+
+
+def run_baseline(args, run_id, previous=None, *, replay=None):
+    task_id = select_task(args.root, args.split, args.task_id)
     if replay is None:
-        load_dotenv(Path(".env"), override=False, interpolate=False)
-        model = os.getenv("LLM_MODEL_ID")
-        base = os.getenv("LLM_BASE_URL")
-        key = os.getenv("LLM_API_KEY")
+        model, base, key = model_settings()
         if args.max_steps and not all((model, base, key)):
             raise ValueError("请在本地 .env 配置 LLM_BASE_URL、LLM_MODEL_ID、LLM_API_KEY。")
     else:
@@ -194,8 +207,7 @@ def run_baseline(args, run_id, previous=None, *, replay=None):
                 response.raise_for_status()
                 world.docs = response.json()
                 world.docs.pop("admin", None)
-                client_context = nullcontext() if replay is not None else httpx.Client(
-                    base_url=base.rstrip("/") + "/", timeout=120, headers={"Authorization": f"Bearer {key}"})
+                client_context = nullcontext() if replay is not None else model_client(base, key)
                 with client_context as llm:
                     model_call = replay if replay is not None else partial(decide, llm, model)
                     if args.mode == "b1":

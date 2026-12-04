@@ -52,7 +52,7 @@ def approve(path, run_id, op_id, digest):
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         has_queue = db.execute("SELECT 1 FROM sqlite_master WHERE name='queue_segments'").fetchone()
-        if has_queue and db.execute("""SELECT 1 FROM queue_runs WHERE run_id=? AND executor='note-replay'
+        if has_queue and db.execute("""SELECT 1 FROM queue_runs WHERE run_id=? AND executor IN ('note-replay','online')
                 AND (cancel_requested_at IS NOT NULL OR stop_reason='needs_review')""", (run_id,)).fetchone():
             return False
         db.execute("""UPDATE tool_operations SET state='approved'

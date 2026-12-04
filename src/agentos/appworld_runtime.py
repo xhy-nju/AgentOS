@@ -15,7 +15,7 @@ from .runtime import Limits, execute_claimed_run
 
 def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, world_url: str,
                            limits: Limits, model_call, dispatch, is_cancelled,
-                           checkpoint_id: str | None = None, reserve_tokens=None) -> dict:
+                           checkpoint_id: str | None = None, reserve_tokens=None, allowed_apis=None) -> dict:
     """Worker entry. The gateway receives the active world as an extra keyword."""
     if not re.fullmatch(r"[a-f0-9]{32}", run_id):
         raise ValueError("AppWorld run ID must be a UUID in hex format")
@@ -34,6 +34,9 @@ def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, w
             docs.raise_for_status()
             world.docs = docs.json()
             world.docs.pop("admin", None)
+            if allowed_apis is not None:
+                world.docs = {app: {api: spec for api, spec in world.docs[app].items() if api in apis}
+                              for app, apis in allowed_apis.items() if app in world.docs}
             result = execute_claimed_run(
                 run_id=run_id, db=db, world=world, task=task, experiment=experiment, limits=limits,
                 model_call=model_call, dispatch=partial(dispatch, world=world), is_cancelled=is_cancelled,
