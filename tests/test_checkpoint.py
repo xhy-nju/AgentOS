@@ -7,14 +7,15 @@ import pytest
 from agentos.cli import main
 
 
-def test_pause_mid_batch_and_resume_from_paired_snapshot(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("pilot", [False, True])
+def test_pause_mid_batch_and_resume_from_paired_snapshot(tmp_path, monkeypatch, capsys, pilot):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("LLM_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("LLM_MODEL_ID", "test-model")
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     manifest = tmp_path / ".appworld/data/datasets/train.txt"
     manifest.parent.mkdir(parents=True)
-    manifest.write_text("sample\n")
+    manifest.write_text("cf6abd2_1\n" if pilot else "sample\n")
     snapshots = {}
     actions = []
     saved = False
@@ -71,7 +72,8 @@ def test_pause_mid_batch_and_resume_from_paired_snapshot(tmp_path, monkeypatch, 
 
     client = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(reply), **kw))
-    assert main(["baseline", "--mode", "b1", "--max-steps", "1", "--max-tools", "3",
+    flags = ["--pilot"] if pilot else []
+    assert main(["baseline", *flags, "--mode", "b1", "--max-steps", "1", "--max-tools", "3",
                  "--pause-after-api", "simple_note.update_note"]) == 0
     record = json.loads(capsys.readouterr().out)
     assert record["status"] == "paused" and record["finished_at"] is None
@@ -84,6 +86,7 @@ def test_pause_mid_batch_and_resume_from_paired_snapshot(tmp_path, monkeypatch, 
     assert main(resume) == 0
     final = json.loads(capsys.readouterr().out)
     assert final["id"] == record["id"] and final["status"] == "succeeded"
+    assert final["result"].get("pilot", False) is pilot
     stats = final["result"]["stats"]
     assert (stats["model_calls"], stats["tool_calls"], stats["prompt_tokens"], stats["read_retries"]) == (1, 3, 9, 1)
     assert (graded, writes, reads) == (1, 1, 2)

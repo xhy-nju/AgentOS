@@ -1,13 +1,14 @@
 """Run a local example or an AppWorld task and inspect its persisted outcome."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 from pathlib import Path
 import sqlite3
 import sys
 from uuid import uuid4
 
+from .pilot import MAX_STEPS, MAX_TOOLS
 
 def print_record(db: sqlite3.Connection, run_id: str) -> int:
     row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
@@ -30,22 +31,33 @@ def run_queue_command(args: argparse.Namespace) -> int:
     try:
         queue = TaskQueue(args.db)
         if args.command == "submit":
-            options = dict(root=args.root, world_url=args.world_url) if args.executor == "note-replay" else {}
+            options = dict(root=args.root, world_url=args.world_url) if args.executor != "simulate" else {}
+            for name in ("split", "max_steps", "max_tools", "max_seconds", "write_approval"):
+                if hasattr(args, name):
+                    if args.executor != "online":
+                        raise ValueError("提交时的集合与预算选项需要 --executor online")
+                    options[name] = getattr(args, name)
             result = {"run_id": queue.submit(args.task_id, executor=args.executor, **options)}
         elif args.command == "worker":
-            executor = "simulate" if args.simulate else "note-replay"
-            execute = simulate
-            if args.appworld_note:
-                from .note_replay import run_segment
+            with ExitStack() as resources:
+                identity = None
+                if args.executor == "online":
+                    from .online import online_worker
+                    execute, identity = resources.enter_context(online_worker(args.db))
+                elif args.executor == "note-replay":
+                    from .note_replay import run_segment
 
-                def execute(claim, is_cancelled):
-                    return run_segment(args.db, Path(claim.root), claim.world_url, claim.run_id,
-                                       claim.checkpoint_id, is_cancelled=is_cancelled)
-            result = []
-            while (record := queue.run_one(execute, max_concurrency=args.max_concurrency, executor=executor)) is not None:
-                result.append(record)
-                if args.once:
-                    break
+                    def execute(claim, is_cancelled):
+                        return run_segment(args.db, Path(claim.root), claim.world_url, claim.run_id,
+                                           claim.checkpoint_id, is_cancelled=is_cancelled)
+                else:
+                    execute = simulate
+                result = []
+                while (record := queue.run_one(execute, max_concurrency=args.max_concurrency,
+                                               executor=args.executor, model_identity=identity)) is not None:
+                    result.append(record)
+                    if args.once:
+                        break
         elif args.command == "recover":
             result = {"needs_review": queue.recover(legacy_exited=args.legacy_exited)}
         else:
@@ -53,7 +65,7 @@ def run_queue_command(args: argparse.Namespace) -> int:
             if result is None:
                 print(f"找不到队列运行记录 {args.id}", file=sys.stderr)
                 return 1
-    except (sqlite3.Error, ValueError) as exc:
+    except (OSError, sqlite3.Error, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -70,7 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument("id")
     submit = commands.add_parser("submit", help="将任务持久化入队并返回运行 ID")
     submit.add_argument("task_id")
-    submit.add_argument("--executor", choices=["simulate", "note-replay"], default="simulate")
+    submit.add_argument("--executor", choices=["simulate", "note-replay", "online"], default="simulate")
+    submit.add_argument("--split", choices=["train", "dev"], default=argparse.SUPPRESS)
+    submit.add_argument("--max-steps", type=int, default=argparse.SUPPRESS, help="在线模型请求上限，默认 18")
+    submit.add_argument("--max-tools", type=int, default=argparse.SUPPRESS, help="在线工具请求上限，默认 32")
+    submit.add_argument("--max-seconds", type=float, default=argparse.SUPPRESS, help="在线任务累计执行时限，默认 180 秒")
+    submit.add_argument("--write-approval", choices=["manual", "preauthorized"], default=argparse.SUPPRESS,
+                        help="笔记写入授权方式：manual（默认人工审批）或 preauthorized（标准对照预授权）")
     submit.add_argument("--root", type=Path, default=Path(".appworld"), help="AppWorld 共用的本地环境锁目录")
     submit.add_argument("--world-url", default="http://127.0.0.1:8901")
     status = commands.add_parser("status", help="按运行 ID 查询队列状态")
@@ -81,8 +99,9 @@ def main(argv: list[str] | None = None) -> int:
     recover.add_argument("--legacy-exited", metavar="RUN_ID", help="确认旧版 worker 已退出，释放该旧记录")
     worker = commands.add_parser("worker", help="顺序领取指定执行器的任务，队列为空时退出")
     mode = worker.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--simulate", action="store_true", help="领取离线模拟任务")
-    mode.add_argument("--appworld-note", action="store_true", help="在 AppWorld 回放笔记任务，无需模型密钥")
+    mode.add_argument("--simulate", dest="executor", action="store_const", const="simulate", help="领取离线模拟任务")
+    mode.add_argument("--appworld-note", dest="executor", action="store_const", const="note-replay", help="回放 AppWorld 笔记任务")
+    mode.add_argument("--online", dest="executor", action="store_const", const="online", help="使用当前配置的模型领取匹配任务")
     worker.add_argument("--max-concurrency", type=int, default=1, help="同一数据库的工作并发上限")
     worker.add_argument("--once", action="store_true", help="至多执行一项")
     baseline = commands.add_parser("baseline", help="运行 AppWorld 训练或开发任务并取得官方评分")
@@ -90,8 +109,9 @@ def main(argv: list[str] | None = None) -> int:
     baseline.add_argument("--task-id", help="默认选用该集合第一项")
     baseline.add_argument("--root", type=Path, default=Path(".appworld"))
     baseline.add_argument("--world-url", default="http://127.0.0.1:8901")
-    baseline.add_argument("--max-steps", type=int, default=12, help="模型请求上限，0 用于无密钥判分验证")
-    baseline.add_argument("--max-tools", type=int, default=32)
+    baseline.add_argument("--pilot", action="store_true", help="使用首轮两题与 B2 共用的工具目录及默认调用上限")
+    baseline.add_argument("--max-steps", type=int, help="模型请求上限，默认 12，--pilot 默认 18；0 用于无密钥判分")
+    baseline.add_argument("--max-tools", type=int, default=MAX_TOOLS)
     baseline.add_argument("--mode", choices=["b0", "b1"], default="b0")
     baseline.add_argument("--pause-after-api", metavar="APP.API", help="B1 首次成功执行指定 API 后保存并暂停")
     resume = commands.add_parser("resume", help="从已配对的图检查点和应用快照恢复 B1")
@@ -110,8 +130,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("未找到匹配的待审批操作", file=sys.stderr)
         return 1
-    if args.command == "baseline" and (args.max_steps < 0 or args.max_tools < 1):
-        parser.error("max-steps 应大于等于 0，max-tools 应大于等于 1")
+    if args.command == "baseline":
+        if args.max_steps is None:
+            args.max_steps = MAX_STEPS if args.pilot else 12
+        if args.max_steps < 0 or args.max_tools < 1:
+            parser.error("max-steps 应大于等于 0，max-tools 应大于等于 1")
     if args.command == "baseline" and args.pause_after_api and args.mode != "b1":
         parser.error("--pause-after-api 需要 --mode b1")
 
@@ -141,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             previous = json.loads(claimed[0]["result"])
             args.mode = "b1"
+            args.pilot = previous.get("pilot", False)
             args.root = Path(previous["root"])
             for field in ("split", "task_id", "world_url", "max_steps", "max_tools"):
                 setattr(args, field, previous[field])

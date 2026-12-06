@@ -3,7 +3,6 @@
 import json
 
 from .runtime import ToolReply
-from .tool_gate import encode
 
 
 def discover_api(world, function, allowed_apis, *, parameters=None, description_notes=None):
@@ -32,4 +31,4 @@ def discover_api(world, function, allowed_apis, *, parameters=None, description_
             value["description"] += " " + description_notes[app, api]
     else:
         return denied
-    return ToolReply("ok", encode(value), attempted=True)
+    return ToolReply("ok", json.dumps(value, ensure_ascii=False), attempted=True)

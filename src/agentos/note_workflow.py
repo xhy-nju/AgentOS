@@ -11,15 +11,12 @@ from hashlib import sha256
 import json
 
 from .baseline import appworld_execution_failed
+from .pilot import NOTE_ID, NOTE_TASK, pilot_apis
 from .runtime import ToolReply
 from .tool_discovery import discover_api
 from .tool_gate import connect, decode_world_output, encode, has_completed_note_update, note_dispatch
 
-
-NOTE_APIS = {
-    "simple_note": ("login", "search_notes", "show_note", "update_note"),
-    "supervisor": ("show_account_passwords", "complete_task"),
-}
+NOTE_APIS = pilot_apis(NOTE_TASK)
 
 _SEARCH_PARAMETERS = {"access_token", "query", "page_index", "page_limit"}
 _LEGACY_SEARCH_PARAMETERS = {"access_token", "query"}

@@ -76,6 +76,42 @@ uv run --locked agentos baseline --split train --task-id cf6abd2_1 --max-steps 0
 
 本地数据清单在 `.appworld/data/datasets`，WSL 任务状态及原始执行日志在 `~/.local/share/agentos/world/experiments/outputs`。首次联调结果和下一批任务见 [M1 预实验记录](docs/M1预实验.md)。
 
+## B2 在线模型工作进程
+
+在上面的 AppWorld 服务和模型配置就绪后，胡润泽可用下面的命令运行一题。笔记更新使用 `cf6abd2_1`，Spotify 只读查询使用 `82e2fac_1`。提交时保存模型标识、服务地址、工具授权和预算。启动 `worker --online` 才会请求配置的模型。每次使用独立数据库可确保本次领取的就是刚提交的任务。
+
+```powershell
+$db = ".agentos/online-$([guid]::NewGuid().ToString('N')).sqlite3"
+$id = (uv run --locked agentos --db $db submit cf6abd2_1 --executor online --split train --max-steps 18 --max-tools 32 --max-seconds 180 | ConvertFrom-Json).run_id
+uv run --locked agentos --db $db worker --online --once
+$run = uv run --locked agentos --db $db status $id | ConvertFrom-Json
+$run.result | Select-Object status,stop_reason,model,score,stats,remaining
+```
+
+若笔记运行停在 `needs_approval`，先用 `$request = $run.result.detail | ConvertFrom-Json`、`$request | ConvertTo-Json -Depth 6` 查看目标笔记与完整修改内容。确认该操作后执行以下命令，新进程会继续原任务并累计用量。
+
+```powershell
+uv run --locked agentos --db $db approve $id $run.result.operation_id $request.digest
+uv run --locked agentos --db $db worker --online --once
+uv run --locked agentos --db $db status $id
+```
+
+- **记录成绩。** 以 `result.score.success`、`passed`、`total` 为官方结果。已提交答案的运行可以处于 `completed` 且评分失败。用 `online_config` 核对初始预算，`result.stats` 查看累计模型、工具和 token 用量，`segments` 查看审批前后各段。若 worker 返回空数组，检查队列状态、并发名额和本机模型标识、服务地址是否匹配。
+- **和王嘉乐对接工具。** 在线入口通过 `build_task_tools` 统一接入两题权限网关与工具目录。笔记场景默认沿用宿主授权的笔记 318 和人工审批（`--write-approval manual`），标准对照可传 `--write-approval preauthorized` 免人工停顿但仍持久化写入意图；Spotify 限定为登录、本人歌单与已发现歌曲的只读查询及提交答案。胡在做三组正式比较前，需核对 B0/B1/B2 的可见工具、授权及交互条件。[在线工作进程](src/agentos/online.py) · [任务工具构建](src/agentos/task_tools.py) · [笔记授权](src/agentos/note_workflow.py) · [Spotify 授权](src/agentos/spotify_workflow.py)
+- **零费用复跑。** 运行 `uv run --locked pytest -q -s tests/test_online_worker.py`。在启动本机 AppWorld 后，将 `AGENTOS_TEST_WORLD_URL` 设为服务地址，将 `AGENTOS_TEST_WORLD_OUTPUTS` 设为该服务的 `experiments/outputs` 目录，可启用两道题的跨进程用例。测试显式使用本地模型替身。笔记用例核对审批前后各段的写入次数，Spotify 用例故意提交错误答案以核对失败计分。
+
+## 三种模式的免费预检
+
+在仓库根目录运行这一条命令即可复核首轮两道训练题。它会让 B0、B1、B2 分别启动同一任务，在本机截取发给替身模型的请求，逐项比较任务指令、系统提示、工具列表、登录接口说明和请求预算。设置 `AGENTOS_TEST_WORLD_URL` 后会读取本机 AppWorld 的真实工具说明，未设置时使用测试数据。
+
+```powershell
+uv run --locked pytest -q tests/test_online_worker.py -k pilot_preflight
+```
+
+胡润泽在准备批量脚本时，B0/B1 使用 `baseline --pilot --mode b0` 或 `baseline --pilot --mode b1`，并带上 `--task-id` 指定笔记题 `cf6abd2_1` 或 Spotify 题 `82e2fac_1`。B2 使用上节的 `submit --executor online` 及 `worker --online`。三者默认每题最多 18 次模型请求、32 次工具调用，每次请求最多 2048 个输出 token。如果显式改过调用上限，请在三组记录中核对实际值。
+
+**正式对照前还有两项要统一。** 徐航宇与王嘉乐需对齐三组对账号、查询结果和写入目标的授权，以及笔记修改是否需要人工参与。目前 B2 会限制资源和审批写入。徐航宇与胡润泽还需统一运行时限和工具计数方式。当前 B2 默认限时 180 秒，且拒绝执行的操作可能不计入工具次数；B0/B1 没有同样的总时限，并按请求计数。这些差异会影响成功率和预算耗尽率。免费预检只执行工具发现，任务成绩留给后续单独组织的在线实验。
+
 ## 用 B1 暂停并恢复笔记任务
 
 保持 AppWorld 服务运行，并配置模型 API。在第二个终端执行下方第一条命令。模型首次成功更新笔记后，程序输出 `status: paused` 和运行 ID，此时可以关闭这个终端。重新打开终端、进入仓库根目录，用同一个 ID 继续执行和查看最终评分。

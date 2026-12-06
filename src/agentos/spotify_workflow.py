@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 
 from .baseline import appworld_execution_failed
+from .pilot import SPOTIFY_TASK, pilot_apis
 from .runtime import ToolReply
 from .tool_discovery import discover_api
 from .tool_gate import connect, decode_world_output, encode
@@ -15,10 +16,7 @@ from .tool_gate import connect, decode_world_output, encode
 
 # Spotify mutations are intentionally absent. Completing the active task is the
 # only permitted write outside the read-only Spotify APIs.
-SPOTIFY_APIS = {
-    "spotify": ("login", "search_songs", "show_playlist_library", "show_playlist", "show_song"),
-    "supervisor": ("show_account_passwords", "complete_task"),
-}
+SPOTIFY_APIS = pilot_apis(SPOTIFY_TASK)
 _SEARCH_PARAMS = ("query", "sort_by", "page_index", "page_limit")
 _DISCOVERY_PARAMS = {("spotify", "search_songs"): _SEARCH_PARAMS}
 _DISCOVERY_NOTES = {
