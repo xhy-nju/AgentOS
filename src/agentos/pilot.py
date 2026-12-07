@@ -26,7 +26,7 @@ NOTE_DISCOVERY_PARAMETERS = {
 NOTE_DISCOVERY_NOTES = {
     ("simple_note", "search_notes"): (
         "Query and pagination are optional; page_index must be nonnegative and page_limit 1 to 20. "
-        "Search results returned by the host include only the authorized note."
+        "Inspect returned notes and operate only on the target note for the task."
     ),
     ("simple_note", "update_note"): "Only the note content may be changed.",
     ("supervisor", "complete_task"): "Omitting status defaults to success.",
@@ -36,8 +36,8 @@ SPOTIFY_DISCOVERY_PARAMETERS = {
 }
 SPOTIFY_DISCOVERY_NOTES = {
     ("spotify", "search_songs"): (
-        "Results are underlying catalog pages filtered to songs discovered in the owner's playlists; "
-        "a page may be empty."
+        "Query, sort_by, and pagination are optional; page_index must be nonnegative and page_limit 1 to 20. "
+        "A page may be empty; verify that candidate songs belong to the owner's playlists."
     ),
 }
 

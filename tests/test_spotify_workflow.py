@@ -119,8 +119,9 @@ def test_search_documentation_exposes_only_supported_filters_and_caveat(workflow
     assert reply.kind == "ok"
     docs = json.loads(reply.content)
     assert [item["name"] for item in docs["parameters"]] == ["query", "sort_by", "page_index", "page_limit"]
-    assert "underlying catalog pages filtered" in docs["description"]
+    assert "page_index must be nonnegative" in docs["description"]
     assert "may be empty" in docs["description"]
+    assert "owner's playlists" in docs["description"]
     world.tool.assert_not_called()
 
 

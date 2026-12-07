@@ -144,12 +144,16 @@ def test_pilot_preflight(tmp_path, monkeypatch, capsys, task, app, expected_busi
         assert "Only the note content may be changed." in update_doc["description"]
         search_doc = docs_by_api[("simple_note", "search_notes")]
         assert {p["name"] for p in search_doc["parameters"]} == {"access_token", "query", "page_index", "page_limit"}
+        assert "page_index must be nonnegative" in search_doc["description"]
+        assert "include only the authorized note" not in search_doc["description"]
         complete_doc = docs_by_api[("supervisor", "complete_task")]
         assert {p["name"] for p in complete_doc["parameters"]} == {"status"}
     else:
         search_doc = docs_by_api[("spotify", "search_songs")]
         assert {p["name"] for p in search_doc["parameters"]} == {"query", "sort_by", "page_index", "page_limit"}
-        assert "underlying catalog pages filtered" in search_doc["description"]
+        assert "A page may be empty" in search_doc["description"]
+        assert "owner's playlists" in search_doc["description"]
+        assert "filtered to songs discovered" not in search_doc["description"]
 
 
 @pytest.mark.parametrize(("task", "app"), [(NOTE, "simple_note"), (QUERY, "spotify")])
