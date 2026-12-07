@@ -13,7 +13,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 import httpx
 
-from .pilot import MAX_OUTPUT_TOKENS, pilot_apis
+from .pilot import MAX_OUTPUT_TOKENS, apply_doc_policy, pilot_apis, pilot_doc_policy
 
 
 def function(name, description, properties):
@@ -44,14 +44,24 @@ class AppWorldSession:
         response.raise_for_status()
         return response.json()["output"]
 
-    def load_api_docs(self, allowed_apis=None):
+    def load_api_docs(self, allowed_apis=None, *, doc_policy=None):
         response = self.client.get("/api_docs")
         response.raise_for_status()
         docs = response.json()
         docs.pop("admin", None)
         if allowed_apis is not None:
-            docs = {app: {api: spec for api, spec in docs[app].items() if api in names}
-                    for app, names in allowed_apis.items() if app in docs}
+            parameters, notes = doc_policy if doc_policy is not None else (None, None)
+            docs = {
+                app: {
+                    api: apply_doc_policy(
+                        docs[app][api],
+                        allowed_parameters=parameters.get((app, api)) if parameters else None,
+                        description_note=notes.get((app, api)) if notes else None,
+                    )
+                    for api in names if api in docs[app]
+                }
+                for app, names in allowed_apis.items() if app in docs
+            }
         self.docs = docs
 
     def tool(self, name, arguments):
@@ -179,7 +189,9 @@ def select_task(root, split, task_id):
 
 def run_baseline(args, run_id, previous=None, *, replay=None):
     task_id = select_task(args.root, args.split, args.task_id)
-    allowed_apis = pilot_apis(task_id) if getattr(args, "pilot", False) else None
+    is_pilot = getattr(args, "pilot", False)
+    allowed_apis = pilot_apis(task_id) if is_pilot else None
+    doc_policy = pilot_doc_policy(task_id) if is_pilot else None
     if replay is None:
         model, base, key = model_settings()
         if args.max_steps and not all((model, base, key)):
@@ -218,7 +230,7 @@ def run_baseline(args, run_id, previous=None, *, replay=None):
         try:
             result["stop_reason"] = "step_budget"
             if args.max_steps:
-                world.load_api_docs(allowed_apis)
+                world.load_api_docs(allowed_apis, doc_policy=doc_policy)
                 client_context = nullcontext() if replay is not None else model_client(base, key)
                 with client_context as llm:
                     model_call = replay if replay is not None else partial(decide, llm, model)

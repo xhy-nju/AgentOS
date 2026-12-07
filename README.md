@@ -97,12 +97,12 @@ uv run --locked agentos --db $db status $id
 ```
 
 - **记录成绩。** 以 `result.score.success`、`passed`、`total` 为官方结果。已提交答案的运行可以处于 `completed` 且评分失败。用 `online_config` 核对初始预算，`result.stats` 查看累计模型、工具和 token 用量，`segments` 查看审批前后各段。若 worker 返回空数组，检查队列状态、并发名额和本机模型标识、服务地址是否匹配。
-- **和王嘉乐对接工具。** 在线入口向模型提供本题可用的工具目录、参数说明和执行接口。笔记场景沿用宿主授权的笔记 318 和人工审批，Spotify 限定为登录、指定的只读查询和提交答案。胡在做三组正式比较前，需核对 B0/B1/B2 的可见工具、授权及交互条件。[在线工作进程](src/agentos/online.py) · [授权入口](src/agentos/note_workflow.py)
+- **和王嘉乐对接工具。** 在线入口通过 `build_task_tools` 统一接入两题权限网关与工具目录。笔记场景默认沿用宿主授权的笔记 318 和人工审批（`--write-approval manual`），标准对照可传 `--write-approval preauthorized` 免人工停顿但仍持久化写入意图；Spotify 限定为登录、本人歌单与已发现歌曲的只读查询及提交答案。胡在做三组正式比较前，需核对 B0/B1/B2 的可见工具、授权及交互条件。[在线工作进程](src/agentos/online.py) · [任务工具构建](src/agentos/task_tools.py) · [笔记授权](src/agentos/note_workflow.py) · [Spotify 授权](src/agentos/spotify_workflow.py)
 - **零费用复跑。** 运行 `uv run --locked pytest -q -s tests/test_online_worker.py`。在启动本机 AppWorld 后，将 `AGENTOS_TEST_WORLD_URL` 设为服务地址，将 `AGENTOS_TEST_WORLD_OUTPUTS` 设为该服务的 `experiments/outputs` 目录，可启用两道题的跨进程用例。测试显式使用本地模型替身。笔记用例核对审批前后各段的写入次数，Spotify 用例故意提交错误答案以核对失败计分。
 
 ## 三种模式的免费预检
 
-在仓库根目录运行这一条命令即可复核首轮两道训练题。它会让 B0、B1、B2 分别启动同一任务，在本机截取发给替身模型的请求，逐项比较任务指令、系统提示、工具列表、登录接口说明和请求预算。设置 `AGENTOS_TEST_WORLD_URL` 后会读取本机 AppWorld 的真实工具说明，未设置时使用测试数据。
+在仓库根目录运行这一条命令即可复核首轮两道训练题。它会让 B0、B1、B2 分别启动同一任务，在本机截取发给替身模型的请求，逐项比较任务指令、系统提示、工具列表、登录及核心业务接口说明（笔记题含 `search_notes`、`update_note`、`complete_task`，Spotify 题含 `show_playlist_library`、`search_songs`）和请求预算。设置 `AGENTOS_TEST_WORLD_URL` 后会读取本机 AppWorld 的真实工具说明，未设置时使用测试数据。
 
 ```powershell
 uv run --locked pytest -q tests/test_online_worker.py -k pilot_preflight

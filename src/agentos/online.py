@@ -7,10 +7,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .appworld_runtime import execute_appworld_claim
-from .baseline import decide, model_client, model_settings, select_task, tool_observation
-from .note_workflow import NOTE_ID, scoped_app_dispatch
-from .pilot import MAX_OUTPUT_TOKENS, SPOTIFY_READS, pilot_app, pilot_apis
+from .baseline import decide, model_client, model_settings, select_task
+from .pilot import MAX_OUTPUT_TOKENS, pilot_app, pilot_tool_grants
 from .runtime import Limits, ToolReply
+from .task_tools import build_task_tools
 
 
 def current_model(*, needs_key):
@@ -33,29 +33,31 @@ class OnlineConfig:
     max_steps: int
     max_tools: int
     max_seconds: float
+    write_approval: str = "manual"
 
     @classmethod
-    def for_task(cls, task_id, root, split, max_steps, max_tools, max_seconds):
+    def for_task(cls, task_id, root, split, max_steps, max_tools, max_seconds, write_approval="manual"):
         select_task(Path(root), split, task_id)
         app = pilot_app(task_id)
+        if write_approval not in ("manual", "preauthorized"):
+            raise ValueError("write_approval 必须为 manual 或 preauthorized")
+        if app != "simple_note" and write_approval != "manual":
+            raise ValueError("仅笔记任务支持 --write-approval")
         Limits(max_steps, max_tools, max_seconds)
         model, base, _ = current_model(needs_key=False)
-        return cls(model, base, split, app, max_steps, max_tools, max_seconds)
+        return cls(model, base, split, app, max_steps, max_tools, max_seconds, write_approval)
 
 
 def execute_online(claim, is_cancelled, *, db, client, model, base):
     config = OnlineConfig(**claim.online_config)
     if (config.model, config.base_url, config.profile) != (model, base, pilot_app(claim.task_id)):
         raise ValueError("模型或授权配置与提交时不一致")
-    note = config.profile == "simple_note"
-    gateway = scoped_app_dispatch(db, owner_run_id=claim.run_id, task_id=claim.task_id, app_name=config.profile,
-                                  note_id=NOTE_ID if note else None, read_apis=() if note else SPOTIFY_READS)
+    if config.profile != "simple_note" and config.write_approval != "manual":
+        raise ValueError("仅笔记任务支持 --write-approval")
+    grants = pilot_tool_grants(write_approval=config.write_approval)
+    gateway, allowed_apis = build_task_tools(db, run_id=claim.run_id, task_id=claim.task_id, tool_grants=grants)
 
     def dispatch(*, world, call, **state):
-        function = call["function"]
-        if function["name"] in ("list_apis", "describe_api"):
-            observation, ok = tool_observation(world, call)
-            return ToolReply("ok" if ok else "failed", observation["content"], attempted=True)
         reply = gateway(world=world, call=call, **state)
         if reply.kind == "ok" and len(reply.content) > 12000:
             return ToolReply("ok", reply.content[:12000] + " [truncated; request a smaller page]", reply.attempted)
@@ -65,7 +67,7 @@ def execute_online(claim, is_cancelled, *, db, client, model, base):
         run_id=claim.run_id, task_id=claim.task_id, db=db, root=Path(claim.root), world_url=claim.world_url,
         limits=Limits(config.max_steps, config.max_tools, config.max_seconds), model_call=partial(decide, client, model),
         dispatch=dispatch, is_cancelled=is_cancelled, checkpoint_id=claim.checkpoint_id,
-        allowed_apis=pilot_apis(claim.task_id),
+        allowed_apis=allowed_apis,
     )
     result.update(model=model, split=config.split, profile=config.profile, max_output_tokens=MAX_OUTPUT_TOKENS)
     return result

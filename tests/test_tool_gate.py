@@ -127,3 +127,24 @@ def test_explicit_write_failure_survives_replay(setup, legacy_done):
         assert (replay.status, replay.value, replay.attempted) == ("failed", failure, False)
     assert attempts == ([] if legacy_done else ["update_note"])
     assert notes.content == "old"
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_host_preauthorized_write_is_sent_once_and_never_replayed(setup, lost):
+    notes, gate, _ = setup
+    notes.drop = lost
+    args = ("op", "call_api", request(content="updated"))
+    result = gate.execute(*args, preauthorized=True)
+    expected = "needs_review" if lost else "done"
+    assert (result.status, result.attempted, result.timed_out) == (expected, True, lost)
+    restored = gate.execute(*args, reconcile=lost, preauthorized=True)
+    assert (restored.status, restored.attempted) == (expected, False)
+    assert notes.writes == ["updated"]
+
+
+def test_changed_authorization_cannot_bypass_an_existing_pending_operation(setup):
+    notes, gate, _ = setup
+    args = ("op", "call_api", request(content="updated"))
+    assert gate.execute(*args).status == "pending"
+    assert gate.execute(*args, preauthorized=True).status == "needs_review"
+    assert notes.writes == []

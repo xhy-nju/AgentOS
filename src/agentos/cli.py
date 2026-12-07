@@ -32,7 +32,7 @@ def run_queue_command(args: argparse.Namespace) -> int:
         queue = TaskQueue(args.db)
         if args.command == "submit":
             options = dict(root=args.root, world_url=args.world_url) if args.executor != "simulate" else {}
-            for name in ("split", "max_steps", "max_tools", "max_seconds"):
+            for name in ("split", "max_steps", "max_tools", "max_seconds", "write_approval"):
                 if hasattr(args, name):
                     if args.executor != "online":
                         raise ValueError("提交时的集合与预算选项需要 --executor online")
@@ -87,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     submit.add_argument("--max-steps", type=int, default=argparse.SUPPRESS, help="在线模型请求上限，默认 18")
     submit.add_argument("--max-tools", type=int, default=argparse.SUPPRESS, help="在线工具请求上限，默认 32")
     submit.add_argument("--max-seconds", type=float, default=argparse.SUPPRESS, help="在线任务累计执行时限，默认 180 秒")
+    submit.add_argument("--write-approval", choices=["manual", "preauthorized"], default=argparse.SUPPRESS,
+                        help="笔记写入授权方式：manual（默认人工审批）或 preauthorized（标准对照预授权）")
     submit.add_argument("--root", type=Path, default=Path(".appworld"), help="AppWorld 共用的本地环境锁目录")
     submit.add_argument("--world-url", default="http://127.0.0.1:8901")
     status = commands.add_parser("status", help="按运行 ID 查询队列状态")
