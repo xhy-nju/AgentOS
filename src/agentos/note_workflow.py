@@ -11,7 +11,7 @@ from hashlib import sha256
 import json
 
 from .baseline import appworld_execution_failed
-from .pilot import NOTE_ID, NOTE_TASK, pilot_apis
+from .pilot import NOTE_DISCOVERY_NOTES, NOTE_DISCOVERY_PARAMETERS, NOTE_ID, NOTE_TASK, pilot_apis
 from .runtime import ToolReply
 from .tool_discovery import discover_api
 from .tool_gate import connect, decode_world_output, encode, has_completed_note_update, note_dispatch
@@ -49,11 +49,12 @@ def appworld_note_dispatch(
     """Build a task, run, and note-scoped AppWorld dispatch.
 
     ``search_query=None`` lets the model choose an optional query and bounded
-    pagination. A string keeps the legacy exact-query behavior. The fixed
-    string mode retains its original persisted session encoding; the flexible
-    mode and preauthorized-write policy are versioned into the session scope so
-    a reconnect cannot silently change permissions. Discovery exposes only
-    ``NOTE_APIS`` and only parameter definitions accepted in the active mode.
+    pagination. A string keeps the legacy exact-query behavior. Manual approval
+    modes retain the 4-tuple persisted session encoding so in-flight online and
+    replay runs survive upgrades; ``preauthorize_write=True`` uses a versioned
+    scope so a reconnect cannot silently change approval policy. Discovery
+    exposes only ``NOTE_APIS`` and only parameter definitions accepted in the
+    active mode.
     """
     if not isinstance(owner_run_id, str) or not owner_run_id:
         raise ValueError("owner_run_id is required")
@@ -72,27 +73,25 @@ def appworld_note_dispatch(
     allowed_update_changes = (
         {"content"} if search_query is None or preauthorize_write else {"content", "title"}
     )
-    discovery_parameters = {
-        ("simple_note", "login"): {"username", "password"},
-        ("simple_note", "search_notes"): allowed_search_parameters,
-        ("simple_note", "show_note"): {"note_id", "access_token"},
-        ("simple_note", "update_note"): {"note_id", "access_token", *allowed_update_changes},
-        ("supervisor", "show_account_passwords"): set(),
-        ("supervisor", "complete_task"): {"status"},
-    }
-    discovery_notes = {}
     if search_query is None:
-        discovery_notes[("simple_note", "search_notes")] = (
-            "Query and pagination are optional; page_index must be nonnegative and page_limit 1 to 20. "
-            "Search results returned by the host include only the authorized note."
-        )
-        discovery_notes[("supervisor", "complete_task")] = "Omitting status defaults to success."
+        discovery_parameters = NOTE_DISCOVERY_PARAMETERS
+        discovery_notes = NOTE_DISCOVERY_NOTES
     else:
-        discovery_notes[("simple_note", "search_notes")] = (
-            "Use the host-configured query exactly; pagination parameters are unavailable."
-        )
-    if search_query is None or preauthorize_write:
-        discovery_notes[("simple_note", "update_note")] = "Only the note content may be changed."
+        discovery_parameters = {
+            ("simple_note", "login"): {"username", "password"},
+            ("simple_note", "search_notes"): allowed_search_parameters,
+            ("simple_note", "show_note"): {"note_id", "access_token"},
+            ("simple_note", "update_note"): {"note_id", "access_token", *allowed_update_changes},
+            ("supervisor", "show_account_passwords"): set(),
+            ("supervisor", "complete_task"): {"status"},
+        }
+        discovery_notes = {
+            ("simple_note", "search_notes"): (
+                "Use the host-configured query exactly; pagination parameters are unavailable."
+            ),
+        }
+        if preauthorize_write:
+            discovery_notes[("simple_note", "update_note")] = "Only the note content may be changed."
 
     notes = note_dispatch(
         path, owner_run_id=owner_run_id, environment_id=owner_run_id,
@@ -128,13 +127,17 @@ def appworld_note_dispatch(
                 or not isinstance(args["params"], dict)):
             return denied()
         app, api, params = args["app"], args["api"], args["params"]
-        scope = (
-            encode([task_id, world.supervisor_email, note_id, search_query])
-            if search_query is not None and not preauthorize_write
-            else encode(["note-workflow-v2", task_id, world.supervisor_email, note_id,
-                         ["fixed", search_query] if search_query is not None else ["model-selected"],
-                         preauthorize_write])
-        )
+        if not preauthorize_write:
+            scope = encode([task_id, world.supervisor_email, note_id, search_query])
+            accepted_scopes = {scope}
+            if search_query is None:
+                accepted_scopes.add(encode(["note-workflow-v2", task_id, world.supervisor_email, note_id,
+                                            ["model-selected"], False]))
+        else:
+            scope = encode(["note-workflow-v2", task_id, world.supervisor_email, note_id,
+                            ["fixed", search_query] if search_query is not None else ["model-selected"],
+                            True])
+            accepted_scopes = {scope}
         is_note = app == "simple_note" and api in ("show_note", "update_note")
         search = app == "simple_note" and api == "search_notes"
         login = app == "simple_note" and api == "login"
@@ -182,7 +185,7 @@ def appworld_note_dispatch(
         with closing(connect(path)) as db:
             session = db.execute("SELECT scope, token_hash FROM note_workflow_sessions WHERE run_id=?",
                                  (run_id,)).fetchone()
-            if session is not None and session["scope"] != scope:
+            if session is not None and session["scope"] not in accepted_scopes:
                 return denied()
             if is_note or search:
                 token = params.get("access_token")

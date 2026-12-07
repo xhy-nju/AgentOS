@@ -240,3 +240,24 @@ def test_model_selected_completion_accepts_default_success_status(scenario):
     world.tool.return_value = '{"success":true}'
     reply = invoke("supervisor", "complete_task", {}, search_query=None)
     assert reply.kind == "ok" and json.loads(reply.content) == {"success": True}
+
+
+def test_legacy_online_manual_session_resumes_and_still_rejects_policy_change(scenario):
+    world, invoke, _, db_path = scenario
+    # Seed the exact 4-tuple session persisted by the previous online worker.
+    login(world, lambda app, api, params: invoke(app, api, params, search_query=None))
+    with closing(connect(db_path)) as db:
+        db.execute("UPDATE note_workflow_sessions SET scope=? WHERE run_id='r'",
+                   (encode(["notes", world.supervisor_email, 12, None]),))
+
+    world.tool.reset_mock()
+    world.tool.return_value = '{"note_id":12,"title":"todo","content":"old"}'
+    reply = invoke("simple_note", "show_note", {"note_id": 12, "access_token": "issued"}, search_query=None)
+    assert reply.kind == "ok" and json.loads(reply.content)["note_id"] == 12
+
+    world.tool.reset_mock()
+    assert invoke("simple_note", "show_note", {"note_id": 12, "access_token": "issued"},
+                  search_query=None, preauthorize_write=True).kind == "denied"
+    assert invoke("simple_note", "search_notes", {"access_token": "issued", "query": "list"},
+                  search_query="list").kind == "denied"
+    world.tool.assert_not_called()

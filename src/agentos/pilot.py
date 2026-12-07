@@ -1,4 +1,4 @@
-"""Shared tool catalog and request limits for the two M4 training tasks."""
+"""Shared tool catalog, doc policies, and request limits for the two M4 training tasks."""
 
 MAX_STEPS = 18
 MAX_TOOLS = 32
@@ -15,6 +15,32 @@ APP_APIS = {
     "spotify": ("login", *SPOTIFY_READS),
 }
 
+NOTE_DISCOVERY_PARAMETERS = {
+    ("simple_note", "login"): ("username", "password"),
+    ("simple_note", "search_notes"): ("access_token", "query", "page_index", "page_limit"),
+    ("simple_note", "show_note"): ("note_id", "access_token"),
+    ("simple_note", "update_note"): ("note_id", "access_token", "content"),
+    ("supervisor", "show_account_passwords"): (),
+    ("supervisor", "complete_task"): ("status",),
+}
+NOTE_DISCOVERY_NOTES = {
+    ("simple_note", "search_notes"): (
+        "Query and pagination are optional; page_index must be nonnegative and page_limit 1 to 20. "
+        "Search results returned by the host include only the authorized note."
+    ),
+    ("simple_note", "update_note"): "Only the note content may be changed.",
+    ("supervisor", "complete_task"): "Omitting status defaults to success.",
+}
+SPOTIFY_DISCOVERY_PARAMETERS = {
+    ("spotify", "search_songs"): ("query", "sort_by", "page_index", "page_limit"),
+}
+SPOTIFY_DISCOVERY_NOTES = {
+    ("spotify", "search_songs"): (
+        "Results are underlying catalog pages filtered to songs discovered in the owner's playlists; "
+        "a page may be empty."
+    ),
+}
+
 
 def pilot_app(task_id):
     if task_id not in TASK_APPS:
@@ -25,6 +51,23 @@ def pilot_app(task_id):
 def pilot_apis(task_id):
     app = pilot_app(task_id)
     return {"supervisor": ("show_account_passwords", "complete_task"), app: APP_APIS[app]}
+
+
+def pilot_doc_policy(task_id):
+    app = pilot_app(task_id)
+    if app == "simple_note":
+        return NOTE_DISCOVERY_PARAMETERS, NOTE_DISCOVERY_NOTES
+    return SPOTIFY_DISCOVERY_PARAMETERS, SPOTIFY_DISCOVERY_NOTES
+
+
+def apply_doc_policy(spec, *, allowed_parameters=None, description_note=None):
+    """Return a copy of an API spec filtered to the permitted parameters and note."""
+    updated = dict(spec)
+    if "parameters" in spec and allowed_parameters is not None:
+        updated["parameters"] = [p for p in spec["parameters"] if p["name"] in allowed_parameters]
+    if "description" in spec and description_note:
+        updated["description"] = spec["description"] + " " + description_note
+    return updated
 
 
 def pilot_tool_grants(*, write_approval="manual"):

@@ -3,12 +3,17 @@ from unittest.mock import Mock
 
 import pytest
 
+from agentos.pilot import SPOTIFY_READS
 from agentos.spotify_workflow import SPOTIFY_APIS, appworld_spotify_dispatch
 
 
 @pytest.fixture
 def workflow(tmp_path):
-    world = Mock(task_id="spotify-task", supervisor_email="owner@example.invalid")
+    world = Mock(
+        task_id="spotify-task",
+        supervisor_email="owner@example.invalid",
+        docs={"spotify": {api: {"method": "GET"} for api in SPOTIFY_READS}},
+    )
     path = tmp_path / "runs.db"
 
     def invoke(app, api, params=None, *, owner="run", previous_wait="", dispatch=None, name="call_api"):
@@ -193,4 +198,22 @@ def test_api_discovery_is_limited_to_workflow_catalog(workflow):
     reply = invoke("spotify", "ignored", name="list_apis")
     assert reply.kind == "ok"
     assert json.loads(reply.content) == list(SPOTIFY_APIS["spotify"])
+    world.tool.assert_not_called()
+
+
+@pytest.mark.parametrize(("api", "params"), [
+    ("show_playlist_library", {"access_token": "issued"}),
+    ("show_playlist", {"playlist_id": 10, "access_token": "issued"}),
+    ("show_song", {"song_id": 101}),
+    ("search_songs", {"query": "orchid"}),
+])
+@pytest.mark.parametrize("spec", [{"method": "POST"}, {}])
+def test_spotify_reads_require_catalog_get_method(workflow, api, params, spec):
+    world, _, invoke = workflow
+    login(world, invoke)
+    library(world, invoke)
+    world.docs = {"spotify": {api: spec}}
+    world.tool.reset_mock()
+    reply = invoke("spotify", api, params)
+    assert reply.kind == "denied" and not reply.attempted
     world.tool.assert_not_called()

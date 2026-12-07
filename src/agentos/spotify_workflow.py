@@ -8,7 +8,13 @@ from pathlib import Path
 import httpx
 
 from .baseline import appworld_execution_failed
-from .pilot import SPOTIFY_TASK, pilot_apis
+from .pilot import (
+    SPOTIFY_DISCOVERY_NOTES,
+    SPOTIFY_DISCOVERY_PARAMETERS,
+    SPOTIFY_READS,
+    SPOTIFY_TASK,
+    pilot_apis,
+)
 from .runtime import ToolReply
 from .tool_discovery import discover_api
 from .tool_gate import connect, decode_world_output, encode
@@ -17,14 +23,9 @@ from .tool_gate import connect, decode_world_output, encode
 # Spotify mutations are intentionally absent. Completing the active task is the
 # only permitted write outside the read-only Spotify APIs.
 SPOTIFY_APIS = pilot_apis(SPOTIFY_TASK)
-_SEARCH_PARAMS = ("query", "sort_by", "page_index", "page_limit")
-_DISCOVERY_PARAMS = {("spotify", "search_songs"): _SEARCH_PARAMS}
-_DISCOVERY_NOTES = {
-    ("spotify", "search_songs"): (
-        "Results are underlying catalog pages filtered to songs discovered in the owner's playlists; "
-        "a page may be empty."
-    )
-}
+_SEARCH_PARAMS = SPOTIFY_DISCOVERY_PARAMETERS[("spotify", "search_songs")]
+_DISCOVERY_PARAMS = SPOTIFY_DISCOVERY_PARAMETERS
+_DISCOVERY_NOTES = SPOTIFY_DISCOVERY_NOTES
 _SESSION_SCHEMA = """CREATE TABLE IF NOT EXISTS spotify_workflow_sessions (
     run_id TEXT PRIMARY KEY, scope TEXT NOT NULL, token_hash TEXT NOT NULL
 )"""
@@ -159,6 +160,12 @@ def appworld_spotify_dispatch(path, *, owner_run_id, task_id):
             app, api, params = request["app"], request["api"], request["params"]
             if app not in SPOTIFY_APIS or api not in SPOTIFY_APIS[app] or not _valid_params(app, api, params, email):
                 return denied()
+            if app == "spotify" and api in SPOTIFY_READS:
+                docs = getattr(world, "docs", None)
+                app_docs = docs.get(app) if isinstance(docs, dict) else None
+                spec = app_docs.get(api) if isinstance(app_docs, dict) else None
+                if not isinstance(spec, dict) or spec.get("method") != "GET":
+                    return denied()
             if previous_wait:
                 return ToolReply("needs_review", "Prior call outcome requires verification", attempted=False)
 

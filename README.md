@@ -102,7 +102,7 @@ uv run --locked agentos --db $db status $id
 
 ## 三种模式的免费预检
 
-在仓库根目录运行这一条命令即可复核首轮两道训练题。它会让 B0、B1、B2 分别启动同一任务，在本机截取发给替身模型的请求，逐项比较任务指令、系统提示、工具列表、登录接口说明和请求预算。设置 `AGENTOS_TEST_WORLD_URL` 后会读取本机 AppWorld 的真实工具说明，未设置时使用测试数据。
+在仓库根目录运行这一条命令即可复核首轮两道训练题。它会让 B0、B1、B2 分别启动同一任务，在本机截取发给替身模型的请求，逐项比较任务指令、系统提示、工具列表、登录及核心业务接口说明（笔记题含 `search_notes`、`update_note`、`complete_task`，Spotify 题含 `show_playlist_library`、`search_songs`）和请求预算。设置 `AGENTOS_TEST_WORLD_URL` 后会读取本机 AppWorld 的真实工具说明，未设置时使用测试数据。
 
 ```powershell
 uv run --locked pytest -q tests/test_online_worker.py -k pilot_preflight
