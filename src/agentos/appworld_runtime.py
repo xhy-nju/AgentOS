@@ -15,7 +15,8 @@ from .runtime import Limits, execute_claimed_run
 
 def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, world_url: str,
                            limits: Limits, model_call, is_cancelled, dispatch=None, tool_grants=None,
-                           checkpoint_id: str | None = None, reserve_tokens=None, allowed_apis=None) -> dict:
+                           checkpoint_id: str | None = None, reserve_tokens=None, allowed_apis=None,
+                           credential_apps=None) -> dict:
     """Use a task-indexed grant for model-driven runs, or an explicit test/replay gateway."""
     if not re.fullmatch(r"[a-f0-9]{32}", run_id):
         raise ValueError("AppWorld run ID must be a UUID in hex format")
@@ -33,6 +34,7 @@ def execute_appworld_claim(*, run_id: str, task_id: str, db: Path, root: Path, w
             httpx.Client(base_url=world_url, trust_env=False, timeout=120) as client:
         lock.execute("BEGIN EXCLUSIVE")
         world = AppWorldSession(client, task_id)
+        world.credential_apps = credential_apps
         task = world.post("/initialize", experiment_name=experiment)
         result = None
         try:

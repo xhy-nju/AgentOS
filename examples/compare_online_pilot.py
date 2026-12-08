@@ -1,4 +1,4 @@
-"""运行 M4 两题三模式联调，导出可追溯的 AppWorld 评分与用量。"""
+"""运行 M4 两题或十二题三模式联调，导出 AppWorld 评分与用量。"""
 
 import argparse
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 from threading import Thread
 from time import perf_counter
 from unittest.mock import patch
@@ -19,6 +20,7 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agentos.baseline import select_task
+from agentos.benchmark import benchmark_apis, benchmark_catalog
 from agentos.cli import main as cli
 from agentos.note_replay import checked_content, replay_decision
 from agentos.note_workflow import NOTE_ID
@@ -56,7 +58,7 @@ def spotify_fixture(messages):
 
 
 @contextmanager
-def local_model():
+def local_model(*, extended=False):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -67,7 +69,16 @@ def local_model():
                 self.send_error(400)
                 return
             messages = request["messages"]
-            message = replay_decision(messages)[0] if "simple_note" in messages[0]["content"] else spotify_fixture(messages)
+            if extended:
+                # One real environment read followed by a stop; no task solution or write is scripted.
+                if len(messages) == 2:
+                    message = {"role": "assistant", "tool_calls": [{"id": "read", "type": "function",
+                               "function": {"name": "call_api", "arguments": json.dumps({
+                                   "app": "supervisor", "api": "show_account_passwords", "params": {}})}}]}
+                else:
+                    message = {"role": "assistant", "content": "End of local integration check."}
+            else:
+                message = replay_decision(messages)[0] if "simple_note" in messages[0]["content"] else spotify_fixture(messages)
             body = json.dumps({"choices": [{"message": message}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -114,14 +125,14 @@ def verified_note_completion(db, run_id, pending, request):
                 expected = checked_content(note)
             except ValueError:
                 return False
-            return request["changes"]["content"].splitlines() == expected.splitlines()
+            return request["changes"]["content"] == expected
     return False
 
 
 def run_trial(row, args, db):
     task, mode = row["task_id"], row["mode"]
     world = ["--root", str(args.root), "--world-url", args.world_url]
-    limits = ["--split", SPLIT, "--max-steps", str(MAX_STEPS), "--max-tools", str(MAX_TOOLS)]
+    limits = ["--split", row["split"], "--max-steps", str(MAX_STEPS), "--max-tools", str(MAX_TOOLS)]
     started = perf_counter()
     row.update(attempted=True, status="started", run_db=db.name)
     try:
@@ -130,7 +141,8 @@ def run_trial(row, args, db):
                 args.preauthorize_note and task == NOTE_TASK
             ) else []
             submitted = command(db, "submit", task, "--executor", "online", *world, *limits,
-                                "--max-seconds", str(B2_SECONDS), *approval_options)
+                                "--max-seconds", str(B2_SECONDS), *approval_options,
+                                *(["--extended"] if args.extended else []))
             row["run_id"] = submitted["run_id"]
             command(db, "worker", "--online", "--once")
             record = command(db, "status", row["run_id"])
@@ -145,7 +157,7 @@ def run_trial(row, args, db):
                     record = command(db, "status", row["run_id"])
             experiments = [segment["experiment"] for segment in record["segments"] if segment.get("experiment")]
         else:
-            record = command(db, "baseline", "--pilot", "--task-id", task, "--mode", mode,
+            record = command(db, "baseline", "--extended" if args.extended else "--pilot", "--task-id", task, "--mode", mode,
                              *world, *limits, allow_failure=True)
             row["run_id"] = record["id"]
             experiments = (record["result"] or {}).get("segments", [])
@@ -175,7 +187,7 @@ def run_trial(row, args, db):
         elif args.input_cny is not None and row["model_calls"] and row["model_calls"] == row["usage_reported_calls"]:
             estimate = (row["prompt_tokens"] * args.input_cny + row["completion_tokens"] * args.output_cny)
             row["estimated_cost_cny"] = str(estimate / 1_000_000)
-    except (ValueError, RuntimeError, OSError) as exc:
+    except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
         row.update(status="error", stop_reason="runner_error", environment_error=True, error=type(exc).__name__)
     row["wall_seconds"] = round(perf_counter() - started, 3)
 
@@ -224,31 +236,35 @@ def price(value):
 def run_batch(args, model):
     directory = args.output / uuid4().hex
     directory.mkdir(parents=True)
+    tasks = benchmark_catalog() if args.extended else {SPLIT: {task: pilot_apis(task) for task in TASK_APPS}}
     approval = "fixture_only" if not args.online else "manual"
     if args.preauthorize_note:
         approval = "preauthorized"
     elif args.online and args.approve_note_completion:
         approval = "verify_note_completion"
     config = dict(experiment="paid_integration" if args.online else "local_fixture_with_official_appworld",
+                  batch_id=directory.name, suite="extended" if args.extended else "pilot",
+                  tasks_by_split={split: list(catalog) for split, catalog in tasks.items()},
                   comparable=False, git_commit=git("rev-parse", "HEAD"),
                   working_tree_dirty=bool(git("status", "--porcelain")),
-                  runner_sha256=sha256(Path(__file__).read_bytes()).hexdigest(), split=SPLIT,
-                  task_ids=list(TASK_APPS), tool_catalog={task: pilot_apis(task) for task in TASK_APPS},
+                  runner_sha256=sha256(Path(__file__).read_bytes()).hexdigest(), split=None if args.extended else SPLIT,
+                  task_ids=[task for catalog in tasks.values() for task in catalog],
+                  tool_catalog={task: apis for catalog in tasks.values() for task, apis in catalog.items()},
                   model=model, max_steps=MAX_STEPS, max_tools=MAX_TOOLS,
                   max_output_tokens=MAX_OUTPUT_TOKENS, b2_max_seconds=B2_SECONDS,
-                  b2_approval=approval,
+                  b2_approval="per-task AppWorld grants" if args.extended else approval,
                   estimated_cost_cny_known_subtotal="0" if args.online and args.input_cny is not None else None,
                   actual_cost_cny=None if args.online else "0",
                   budget_cny=str(args.budget_cny) if args.budget_cny is not None else None,
                   input_cny_per_million=str(args.input_cny) if args.input_cny is not None else None,
                   output_cny_per_million=str(args.output_cny) if args.output_cny is not None else None,
                   price_source=args.price_source)
-    rows = [dict(task_id=task, split=SPLIT, mode=mode, attempt=1, model=model,
+    rows = [dict(task_id=task, split=split, mode=mode, attempt=1, model=model,
                  attempted=False, status="unstarted", stop_reason="not_started", run_id=None, run_db=None,
                  success=None, passed=None, total=None, environment_error=False, error="", model_calls=None,
                  tool_calls=None, usage_reported_calls=None, prompt_tokens=None, completion_tokens=None,
                  elapsed_seconds=None, wall_seconds=None, estimated_cost_cny=None, actual_cost_cny=None, logs="")
-            for task in TASK_APPS for mode in MODES]
+            for split, catalog in tasks.items() for task in catalog for mode in MODES]
     export(directory, rows, config)
     cost = Decimal(0)
     for index, row in enumerate(rows, 1):
@@ -261,6 +277,8 @@ def run_batch(args, model):
             stop = None
             if row["environment_error"]:
                 stop = "environment_error"
+            elif row["success"] is None:
+                stop = row["stop_reason"]
             elif args.budget_cny is not None and estimate is None:
                 stop = "cost_or_usage_unknown"
             elif args.budget_cny is not None and cost >= args.budget_cny:
@@ -273,8 +291,7 @@ def run_batch(args, model):
         if config.get("batch_stop_reason"):
             break
     print(directory)
-    complete = all(row["attempted"] and not row["environment_error"]
-                   and (args.online or row["success"] is not None) for row in rows)
+    complete = all(row["attempted"] and not row["environment_error"] and row["success"] is not None for row in rows)
     return 0 if complete else 1
 
 
@@ -284,7 +301,8 @@ def main():
     parser.add_argument("--world-url", default="http://127.0.0.1:8901")
     parser.add_argument("--output", type=Path, default=Path(".agentos/online-pilot"))
     parser.add_argument("--online", action="store_true", help="显式使用已配置的真实模型，可能产生费用")
-    parser.add_argument("--budget-cny", type=price, help="小组登记的费用上限，按每题已返回用量检查")
+    parser.add_argument("--extended", action="store_true", help="使用 6 道 train 和 6 道 dev 的扩展评测清单")
+    parser.add_argument("--budget-cny", type=price, help="每次任务结束后检查累计估算费用，单次运行可能超出剩余额度")
     parser.add_argument("--input-cny", type=price, help="每百万输入 token 的估算单价")
     parser.add_argument("--output-cny", type=price, help="每百万输出 token 的估算单价")
     parser.add_argument("--price-source", help="收费方与单价日期")
@@ -292,18 +310,26 @@ def main():
     approval_options.add_argument("--preauthorize-note", action="store_true", help="使用宿主预授权的笔记正文写入")
     approval_options.add_argument("--approve-note-completion", action="store_true", help="核对笔记原文后批准仅勾选目标事项的写入")
     args = parser.parse_args()
-    pricing = (args.input_cny is not None, args.output_cny is not None, bool(args.price_source))
+    pricing = (args.input_cny is not None, args.output_cny is not None, bool((args.price_source or "").strip()))
     if any(pricing) and not all(pricing):
         parser.error("核算费用需要两项单价和单价来源")
     if args.budget_cny is not None and (not args.budget_cny or not all(pricing)):
         parser.error("按费用停止需要正数上限以及完整单价信息")
+    if args.online and args.budget_cny is None:
+        parser.error("在线批次需登记 --budget-cny 和两项单价及其来源")
+    if args.extended and (args.preauthorize_note or args.approve_note_completion):
+        parser.error("扩展清单不含首轮笔记题，请移除其审批选项")
     try:
-        for task in TASK_APPS:
-            select_task(args.root, SPLIT, task)
+        tasks = benchmark_catalog() if args.extended else {SPLIT: TASK_APPS}
+        for split, catalog in tasks.items():
+            for task in catalog:
+                select_task(args.root, split, task)
+                if args.extended:
+                    benchmark_apis(task, split, args.world_url)
         if args.online:
             model, _, _ = current_model(needs_key=True)
             return run_batch(args, model)
-        with local_model() as model:
+        with local_model(extended=args.extended) as model:
             return run_batch(args, model)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

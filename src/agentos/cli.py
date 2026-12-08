@@ -32,7 +32,7 @@ def run_queue_command(args: argparse.Namespace) -> int:
         queue = TaskQueue(args.db)
         if args.command == "submit":
             options = dict(root=args.root, world_url=args.world_url) if args.executor != "simulate" else {}
-            for name in ("split", "max_steps", "max_tools", "max_seconds", "write_approval"):
+            for name in ("split", "max_steps", "max_tools", "max_seconds", "write_approval", "extended"):
                 if hasattr(args, name):
                     if args.executor != "online":
                         raise ValueError("提交时的集合与预算选项需要 --executor online")
@@ -84,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     submit.add_argument("task_id")
     submit.add_argument("--executor", choices=["simulate", "note-replay", "online"], default="simulate")
     submit.add_argument("--split", choices=["train", "dev"], default=argparse.SUPPRESS)
+    submit.add_argument("--extended", action="store_true", default=argparse.SUPPRESS, help="使用本机 12 题扩展评测清单")
     submit.add_argument("--max-steps", type=int, default=argparse.SUPPRESS, help="在线模型请求上限，默认 18")
     submit.add_argument("--max-tools", type=int, default=argparse.SUPPRESS, help="在线工具请求上限，默认 32")
     submit.add_argument("--max-seconds", type=float, default=argparse.SUPPRESS, help="在线任务累计执行时限，默认 180 秒")
@@ -109,8 +110,10 @@ def main(argv: list[str] | None = None) -> int:
     baseline.add_argument("--task-id", help="默认选用该集合第一项")
     baseline.add_argument("--root", type=Path, default=Path(".appworld"))
     baseline.add_argument("--world-url", default="http://127.0.0.1:8901")
-    baseline.add_argument("--pilot", action="store_true", help="使用首轮两题与 B2 共用的工具目录及默认调用上限")
-    baseline.add_argument("--max-steps", type=int, help="模型请求上限，默认 12，--pilot 默认 18；0 用于无密钥判分")
+    catalog = baseline.add_mutually_exclusive_group()
+    catalog.add_argument("--pilot", action="store_true", help="使用首轮两题与 B2 共用的工具目录及默认调用上限")
+    catalog.add_argument("--extended", action="store_true", help="使用本机 12 题扩展评测清单")
+    baseline.add_argument("--max-steps", type=int, help="模型请求上限，默认 12，--pilot 和 --extended 默认 18；0 用于无密钥判分")
     baseline.add_argument("--max-tools", type=int, default=MAX_TOOLS)
     baseline.add_argument("--mode", choices=["b0", "b1"], default="b0")
     baseline.add_argument("--pause-after-api", metavar="APP.API", help="B1 首次成功执行指定 API 后保存并暂停")
@@ -132,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.command == "baseline":
         if args.max_steps is None:
-            args.max_steps = MAX_STEPS if args.pilot else 12
+            args.max_steps = MAX_STEPS if args.pilot or args.extended else 12
         if args.max_steps < 0 or args.max_tools < 1:
             parser.error("max-steps 应大于等于 0，max-tools 应大于等于 1")
     if args.command == "baseline" and args.pause_after_api and args.mode != "b1":
@@ -165,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             previous = json.loads(claimed[0]["result"])
             args.mode = "b1"
             args.pilot = previous.get("pilot", False)
+            args.extended = previous.get("extended", False)
             args.root = Path(previous["root"])
             for field in ("split", "task_id", "world_url", "max_steps", "max_tools"):
                 setattr(args, field, previous[field])

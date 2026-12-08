@@ -1,0 +1,60 @@
+{
+  "train": {
+    "82e2fac_1": {
+      "supervisor": ["show_account_passwords", "complete_task"],
+      "spotify": ["login", "search_songs", "show_playlist_library", "show_playlist", "show_song"]
+    },
+    "692c77d_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "spotify": ["login", "show_playlist_library", "show_playlist", "show_song", "show_song_privates", "show_liked_songs", "show_song_reviews", "show_song_review", "review_song", "update_song_review"]
+    },
+    "2a163ab_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "phone": ["login", "search_contacts", "show_contact_relationships", "search_text_messages", "show_text_message", "show_text_message_window", "get_current_date_and_time"],
+      "venmo": ["login", "show_social_feed", "show_transactions", "show_transaction", "show_profile", "search_users", "search_friends", "like_transaction"]
+    },
+    "6104387_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "spotify": ["login", "show_song_library", "show_album_library", "show_playlist_library", "show_song", "show_song_privates", "show_album", "show_album_privates", "show_playlist", "show_playlist_privates", "delete_account"],
+      "file_system": ["login", "show_directory", "show_file", "directory_exists", "file_exists", "create_directory", "create_file", "update_file"]
+    },
+    "29caf6f_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "phone": ["login", "search_contacts", "show_contact_relationships", "search_text_messages", "show_text_message", "show_text_message_window", "get_current_date_and_time", "send_text_message"],
+      "simple_note": ["login", "search_notes", "show_note"]
+    },
+    "afc0fce_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "phone": ["login", "search_contacts", "show_contact_relationships", "search_text_messages", "show_text_message", "show_text_message_window", "get_current_date_and_time"],
+      "venmo": ["login", "show_social_feed", "show_transactions", "show_transaction", "show_profile", "search_users", "search_friends", "show_transaction_comments", "create_transaction_comment", "like_transaction"]
+    }
+  },
+  "dev": {
+    "50e1ac9_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "spotify": ["login", "show_song_library", "show_album_library", "show_playlist_library", "show_song", "show_song_privates", "show_album", "show_album_privates", "show_playlist", "show_playlist_privates", "show_genres", "search_songs"]
+    },
+    "fac291d_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "spotify": ["login", "show_song_library", "show_album_library", "show_playlist_library", "show_song", "show_song_privates", "show_album", "show_album_privates", "show_playlist", "show_playlist_privates"]
+    },
+    "530b157_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "phone": ["login", "search_contacts", "show_contact_relationships", "search_text_messages", "show_text_message", "show_text_message_window", "get_current_date_and_time", "send_text_message"],
+      "venmo": ["login", "show_social_feed", "show_transactions", "show_transaction", "show_profile", "search_users", "search_friends", "show_venmo_balance", "show_payment_cards", "create_transaction"]
+    },
+    "4ec8de5_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "spotify": ["login", "show_song_library", "show_album_library", "show_song", "show_song_privates", "show_album", "show_album_privates", "search_songs", "search_albums"],
+      "phone": ["login", "get_current_date_and_time"]
+    },
+    "b119b1f_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "spotify": ["login", "show_current_song", "show_song_queue", "show_song", "previous_song"]
+    },
+    "d4e9306_1": {
+      "supervisor": ["show_account_passwords", "show_profile", "complete_task"],
+      "spotify": ["login", "show_liked_songs", "show_liked_albums", "show_song", "show_album", "search_artists", "show_artist", "show_following_artists", "follow_artist"]
+    }
+  }
+}
