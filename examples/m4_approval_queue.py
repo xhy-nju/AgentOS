@@ -43,12 +43,15 @@ def run(output: Path) -> dict:
         return result
 
     paused = worker(edit)
-    writes_before = notes.write_count
+    if not paused or (paused["run_id"], paused["stop_reason"]) != (first, "needs_approval"):
+        raise RuntimeError("任务 A 未在首次领取后进入待审批状态")
     second = worker(simulate)
     still_waiting = queue.status(first)
-    if (paused["stop_reason"] != "needs_approval" or writes_before != 0
-            or second["run_id"] != run_ids["B"] or still_waiting["status"] != "paused"):
-        raise RuntimeError("任务 B 未在 A 待审批时获得名额")
+    writes_before = notes.write_count
+    if (not second or (second["run_id"], second["status"]) != (run_ids["B"], "completed")
+            or still_waiting["status"] != "paused" or still_waiting["stop_reason"] != "needs_approval"
+            or writes_before != 0):
+        raise RuntimeError("任务 B 未在 A 待审批且尚未写入时完成")
     digest = json.loads(paused["result"]["detail"])["digest"]
     if not approve(queue.path, first, operation_id, digest):
         raise RuntimeError("原笔记操作审批失败")
@@ -56,16 +59,18 @@ def run(output: Path) -> dict:
     if requeued["queue_position"] != 2 or requeued["ready_order"] <= queue.status(run_ids["C"])["ready_order"]:
         raise RuntimeError("获批的任务 A 未回到队尾")
     third = worker(simulate)
+    if not third or (third["run_id"], third["status"]) != (run_ids["C"], "completed"):
+        raise RuntimeError("任务 C 未在 A 恢复前完成")
     resumed = worker(edit)
     writes = notes.write_log()
-    if (third["run_id"] != run_ids["C"] or resumed["run_id"] != first or resumed["status"] != "completed"
-            or len(writes) != 1 or writes[0]["operation_id"] != operation_id):
+    if (not resumed or (resumed["run_id"], resumed["status"]) != (first, "completed")
+            or len(writes) != 1 or writes[0]["run_id"] != first or writes[0]["operation_id"] != operation_id):
         raise RuntimeError("获批后的执行顺序或实际写入次数不符")
 
     return {
         "mode": "simulation",
         "run_ids": run_ids,
-        "claim_order": [first, run_ids["B"], run_ids["C"], first],
+        "claim_order": [record["run_id"] for record in (paused, second, third, resumed)],
         "a_while_b_completed": still_waiting,
         "a_after_approval": requeued,
         "runs": {run_id: queue.status(run_id) for run_id in run_ids.values()},
