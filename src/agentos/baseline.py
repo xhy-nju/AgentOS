@@ -13,7 +13,8 @@ from uuid import uuid4
 from dotenv import load_dotenv
 import httpx
 
-from .pilot import MAX_OUTPUT_TOKENS, apply_doc_policy, pilot_apis, pilot_doc_policy
+from .pilot import MAX_OUTPUT_TOKENS, SPOTIFY_TASK, apply_doc_policy, pilot_apis, pilot_doc_policy
+from .benchmark import benchmark_apis
 
 
 def function(name, description, properties):
@@ -38,6 +39,7 @@ class AppWorldSession:
         self.task_id = task_id
         self.docs = {}
         self.supervisor_email = None
+        self.credential_apps = None
 
     def post(self, endpoint, **fields):
         response = self.client.post(endpoint, json={"task_id": self.task_id, **fields})
@@ -89,7 +91,20 @@ class AppWorldSession:
         if not required <= params.keys() <= allowed:
             raise ValueError("Check required and allowed parameter names with describe_api.")
         # Only catalog identifiers and literal JSON values enter the execution shell.
-        return self.post("/execute", code=f"print(apis.{app}.{api}(**{params!r}))")
+        output = self.post("/execute", code=f"print(apis.{app}.{api}(**{params!r}))")
+        if (self.credential_apps is not None and (app, api) == ("supervisor", "show_account_passwords")
+                and not appworld_execution_failed(output)):
+            from .tool_gate import decode_world_output
+            try:
+                accounts = decode_world_output(output)
+            except (SyntaxError, ValueError):
+                raise ValueError("Invalid AppWorld account response") from None
+            if not isinstance(accounts, list) or not all(
+                isinstance(account, dict) and isinstance(account.get("account_name"), str) for account in accounts
+            ):
+                raise ValueError("Invalid AppWorld account response")
+            return [account for account in accounts if account["account_name"] in self.credential_apps]
+        return output
 
 
 def decide(client, model, messages):
@@ -192,6 +207,11 @@ def run_baseline(args, run_id, previous=None, *, replay=None):
     is_pilot = getattr(args, "pilot", False)
     allowed_apis = pilot_apis(task_id) if is_pilot else None
     doc_policy = pilot_doc_policy(task_id) if is_pilot else None
+    extended = getattr(args, "extended", False)
+    if extended:
+        allowed_apis = benchmark_apis(task_id, args.split, args.world_url)
+        if task_id == SPOTIFY_TASK:
+            doc_policy = pilot_doc_policy(task_id)
     if replay is None:
         model, base, key = model_settings()
         if args.max_steps and not all((model, base, key)):
@@ -205,7 +225,9 @@ def run_baseline(args, run_id, previous=None, *, replay=None):
               "experiment": f"agentos-{run_id}", "max_steps": args.max_steps,
               "max_tools": args.max_tools, "stats": stats}
     if allowed_apis is not None:
-        result.update(pilot=True, mode=args.mode, max_output_tokens=MAX_OUTPUT_TOKENS)
+        result.update(pilot=is_pilot, mode=args.mode, max_output_tokens=MAX_OUTPUT_TOKENS)
+    if extended:
+        result["extended"] = True
     if args.mode == "b1":
         stats["read_retries"] = 0
         result.update(mode="b1", root=str(args.root.resolve()), world_url=args.world_url,
@@ -225,6 +247,8 @@ def run_baseline(args, run_id, previous=None, *, replay=None):
         except sqlite3.OperationalError as exc:
             raise RuntimeError("AppWorld 环境正被占用或无法锁定。") from exc
         world = AppWorldSession(client, task_id)
+        if extended:
+            world.credential_apps = set(allowed_apis)
         task = world.post("/initialize", experiment_name=result["experiment"])
         grade_on_exit = previous is None
         try:
