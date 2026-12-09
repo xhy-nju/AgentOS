@@ -25,7 +25,7 @@ def print_record(db: sqlite3.Connection, run_id: str) -> int:
 def run_queue_command(args: argparse.Namespace) -> int:
     from .queue import TaskQueue, simulate
 
-    if args.command in {"status", "cancel"} and not args.db.is_file():
+    if args.command in {"status", "cancel", "reconcile"} and not args.db.is_file():
         print(f"找不到队列运行记录 {args.id}", file=sys.stderr)
         return 1
     try:
@@ -61,6 +61,8 @@ def run_queue_command(args: argparse.Namespace) -> int:
                         break
         elif args.command == "recover":
             result = {"needs_review": queue.recover(legacy_exited=args.legacy_exited)}
+        elif args.command == "reconcile":
+            result = queue.reconcile(args.id, args.checkpoint_id)
         else:
             result = queue.cancel(args.id) if args.command == "cancel" else queue.status(args.id)
             if result is None:
@@ -106,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     cancel.add_argument("id")
     recover = commands.add_parser("recover", help="释放已退出工作进程的名额，将中断的任务送交核查")
     recover.add_argument("--legacy-exited", metavar="RUN_ID", help="确认旧版 worker 已退出，释放该旧记录")
+    reconcile = commands.add_parser("reconcile", help="将待核查的笔记交给 worker 核验，或同步已核实的历史终态")
+    reconcile.add_argument("id", help="运行 ID")
+    reconcile.add_argument("checkpoint_id", help="status 返回的当前待核查检查点 ID")
     worker = commands.add_parser("worker", help="顺序领取指定执行器的任务，队列为空时退出")
     mode = worker.add_mutually_exclusive_group(required=True)
     mode.add_argument("--simulate", dest="executor", action="store_const", const="simulate", help="领取离线模拟任务")
@@ -132,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     approval.add_argument("op_id")
     approval.add_argument("digest", help="工具返回 pending 时显示的请求摘要")
     args = parser.parse_args(argv)
-    if args.command in {"submit", "status", "cancel", "worker", "recover"}:
+    if args.command in {"submit", "status", "cancel", "worker", "recover", "reconcile"}:
         return run_queue_command(args)
     if args.command == "approve":
         from .tool_gate import approve

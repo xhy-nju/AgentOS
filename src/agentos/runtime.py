@@ -66,6 +66,40 @@ def checkpoint_path(db: Path, run_id: str) -> Path:
     return db.with_name(db.name + ".b2-checkpoints") / filename
 
 
+def inspect_review_checkpoint(db, pause, *, verified):
+    """Return a recovered terminal result, or None if the original pause can be resumed."""
+    run_id = pause["run_id"]
+    path = checkpoint_path(db, run_id)
+    if not path.is_file():
+        raise ValueError("缺少运行时检查点，保留待核查状态")
+    config = {"configurable": {"thread_id": run_id}}
+    checkpoint_id = pause["checkpoint_id"]
+    with SqliteSaver.from_conn_string(str(path)) as saver:
+        saved = saver.get_tuple({"configurable": {**config["configurable"], "checkpoint_id": checkpoint_id}})
+        state = saved.checkpoint["channel_values"] if saved else {}
+        if (state.get("waiting") != "needs_review" or state.get("task_id") != pause["task_id"]
+                or state.get("world_state_id") != pause["world_state_id"] or not state.get("pending")
+                or f"{run_id}/{state['stats']['model_calls']}/{state['index']}" != pause["operation_id"]):
+            raise ValueError("暂停记录与运行时检查点不匹配")
+        latest = saver.get_tuple(config)
+        if latest.checkpoint["id"] == checkpoint_id:
+            return None
+        # Older replay scripts resumed outside the queue. Adopt only a proven
+        # terminal descendant, never restore an old snapshot over a newer graph.
+        terminal = latest.checkpoint["channel_values"]
+        if not (verified and terminal.get("reason") == "task_completed" and
+                terminal.get("task_id") == pause["task_id"] and not terminal.get("waiting")):
+            raise ValueError("运行时已离开该暂停点且缺少已核实的任务终态")
+        cursor = latest
+        while cursor is not None and cursor.checkpoint["id"] != checkpoint_id:
+            cursor = saver.get_tuple(cursor.parent_config) if cursor.parent_config else None
+        if cursor is None:
+            raise ValueError("运行时终态不属于该暂停点")
+    return dict(run_id=run_id, task_id=pause["task_id"], mode="b2", status="completed",
+                stop_reason="task_completed", stats=terminal["stats"], reconciled_from=checkpoint_id,
+                terminal_checkpoint_id=latest.checkpoint["id"], recovered_from_graph=True)
+
+
 @contextmanager
 def model_slot(path, boundary):
     # One SQLite writer across local worker processes. Closing the connection

@@ -266,6 +266,63 @@ def test_queued_notes_share_one_slot_and_resume_from_cli(tmp_path):
     assert call(*worker) == []
 
 
+@pytest.mark.skipif(not os.getenv("AGENTOS_TEST_WORLD_OUTPUTS"), reason="requires local AppWorld request logs")
+@pytest.mark.parametrize("max_tools,expected", [(8, "tool_budget"), (9, "task_completed")])
+def test_queue_reconciles_one_committed_appworld_edit(tmp_path, monkeypatch, max_tools, expected):
+    import httpx
+    from agentos import note_replay
+    from agentos.baseline import AppWorldSession
+    from agentos.queue import TaskQueue
+    from agentos.runtime import Limits
+    from agentos.tool_gate import approve
+
+    monkeypatch.setattr(note_replay, "LIMITS", Limits(7, max_tools, 120))
+    tool = AppWorldSession.tool
+    dropped = []
+
+    def drop_one_response(world, name, arguments):
+        result = tool(world, name, arguments)
+        if name == "call_api" and json.loads(arguments).get("api") == "update_note" and not dropped:
+            dropped.append(True)
+            raise httpx.ReadTimeout("Test dropped the first response after the AppWorld update")
+        return result
+
+    monkeypatch.setattr(AppWorldSession, "tool", drop_one_response)
+    queue = TaskQueue(tmp_path / "runs.db")
+    run_id = queue.submit(note_replay.TASK, executor="note-replay", root=Path(".appworld"),
+                          world_url=os.getenv("AGENTOS_TEST_WORLD_URL", "http://127.0.0.1:8901"))
+
+    def execute(claim, cancelled):
+        return note_replay.run_segment(queue.path, Path(claim.root), claim.world_url, claim.run_id,
+                                       claim.checkpoint_id, is_cancelled=cancelled)
+
+    def work():
+        return queue.run_one(execute, executor="note-replay", max_concurrency=1)
+
+    pause = work()["result"]
+    assert approve(queue.path, run_id, pause["operation_id"], json.loads(pause["detail"])["digest"])
+    review = work()["result"]
+    assert review["stop_reason"] == "needs_review" and dropped == [True]
+    queue.reconcile(run_id, review["checkpoint_id"])
+    record = work()
+    assert record["stop_reason"] == record["result"]["stop_reason"] == expected
+    assert record["status"] == ("completed" if expected == "task_completed" else "stopped")
+    assert record["result"]["stats"]["tool_calls"] == max_tools and work() is None
+    outputs = Path(os.environ["AGENTOS_TEST_WORLD_OUTPUTS"])
+    writes = [note_update_paths(outputs, note_replay.TASK, s["experiment"]) for s in record["segments"]]
+    assert writes == [[], ["/simple_note/notes/318"], []]
+    with closing(sqlite3.connect(queue.path)) as db:
+        state, result = db.execute("SELECT state,result FROM tool_operations WHERE run_id=? AND op_id=?",
+                                   (run_id, review["operation_id"])).fetchone()
+    assert state == "done" and json.loads(result) == {"note_id": 318, "verified": True}
+    if expected == "task_completed":
+        assert record["result"]["score"] == {"success": True, "passed": 8, "total": 8}
+    print(json.dumps(dict(run_id=run_id, task=note_replay.TASK, max_tools=max_tools,
+                          status=record["status"], stop=expected, score=record["result"]["score"],
+                          writes=[len(group) for group in writes],
+                          experiments=[s["experiment"] for s in record["segments"]])))
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--b2-worker"]:
         b2_worker(*sys.argv[2:])
