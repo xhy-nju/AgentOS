@@ -1,11 +1,50 @@
+.win {
+  display: flex;
+  gap: 3px;
+  padding-left: 10px;
+  margin-left: 2px;
+}
 .win button {
   padding: 0;
   line-height: 1;
   display: grid;
   place-items: center;
-  width: 14px;
-  height: 22px;
+  width: 46px;
+  height: 40px;
+  border-radius: 7px;
   color: inherit;
+}
+.win .ico {
+  width: 18px;
+  height: 18px;
+}
+.win button:hover {
+  background: #e8eaf5;
+  color: #303556;
+}
+.win button[data-window="close"]:hover {
+  background: #bb414d;
+  color: white;
+}
+.win button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.brand-prism {
+  width: 43px;
+  height: 43px;
+  flex: none;
+  object-fit: contain;
+}
+.brand {
+  gap: 8px;
+}
+.topbar {
+  flex: none;
+  padding-right: 12px;
+}
+.topbar .crumb {
+  min-width: 0;
 }
 .topbar .fill,
 .brand {
@@ -88,8 +127,33 @@
   max-width: 80vw;
 }
 .recent {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.recent-scroll {
+  min-height: 0;
   overflow-y: auto;
-  min-height: 70px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c4c9dd transparent;
+}
+.recent .sidecaption,
+aside > :not(.recent) {
+  flex-shrink: 0;
+}
+.recent-scroll button {
+  gap: 7px;
+}
+.recent-scroll .cut {
+  flex: 1;
+}
+.recent-scroll time {
+  flex: none;
+  color: var(--muted);
+  font: 10px/1 var(--ui);
 }
 .modalfoot {
   flex-wrap: wrap;
@@ -127,4 +191,128 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+main:has(.conversation) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+.conversation {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.chat-heading {
+  padding: 19px 0 15px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-heading .inner,
+.speaker,
+.chat-folder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.chat-heading h1 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 650 21px/1.4 var(--cn);
+  letter-spacing: -0.45px;
+}
+.chat-heading span,
+.speaker time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-heading span {
+  margin-left: auto;
+}
+.chat-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  overscroll-behavior-y: contain;
+}
+.transcript {
+  padding: 26px 0 12px;
+}
+.chat-turn {
+  display: flow-root;
+  padding-bottom: 22px;
+  scroll-margin-top: 18px;
+}
+.chat-turn + .chat-turn {
+  border-top: 1px solid #e7e9f3;
+  padding-top: 24px;
+}
+.chat-turn .ask {
+  margin: 0 0 17px auto;
+  width: fit-content;
+  max-width: 86%;
+  border-radius: 16px 16px 5px 16px;
+}
+.chat-turn .ask span {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.speaker {
+  margin-bottom: 10px;
+  gap: 8px;
+  color: var(--deep);
+}
+.speaker .brand-prism {
+  width: 25px;
+  height: 25px;
+}
+.speaker time {
+  margin-left: 2px;
+  font-size: 11px;
+}
+.chat-answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+  font-size: 15px;
+}
+.plain-response,
+.past-answer {
+  padding: 0 4px 3px 33px;
+}
+.past-detail {
+  margin: 8px 0 0 30px;
+}
+.conversation .taskDock {
+  margin: 0;
+  padding: 13px 0 18px;
+  flex: none;
+  background: #fafbfe;
+}
+.conversation .composer textarea {
+  height: 52px;
+}
+.chat-folder {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 45%;
+  overflow: hidden;
+}
+.chat-folder .ico {
+  width: 15px;
+  flex: none;
+}
+@media (max-width: 850px) {
+  .win {
+    display: flex;
+  }
+  .topbar {
+    gap: 5px;
+    padding-inline: 12px 6px;
+  }
 }

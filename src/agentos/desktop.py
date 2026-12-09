@@ -11,6 +11,7 @@ from threading import RLock, Timer
 from uuid import uuid4
 
 from .baseline import model_settings
+from .desktop_conversations import conversation_turns, recent_conversations
 from .desktop_service import DesktopService, prepare_sample
 from .local_files import checksum, files_in, read_data, safe_path
 from .tool_gate import connect
@@ -79,20 +80,23 @@ class DesktopBridge:
     def snapshot(self, run_id=None):
         with self._lock:
             root = self._root
+        rows = self._service.queue.workspace_runs(root)
         return {
             "root": str(root),
             "folder": root.name or str(root),
             "model": self._model,
-            "rows": self._service.queue.workspace_runs(root),
+            "rows": rows,
+            "recent": recent_conversations(rows),
             "record": self._detail(run_id) if run_id else None,
+            "turns": conversation_turns(self._service.db, run_id) if run_id else [],
             "error": self._service.last_error,
         }
 
-    def submit(self, instruction, expected_root):
+    def submit(self, instruction, expected_root, after_run=None):
         with self._lock:
             if expected_root != str(self._root):
                 raise ValueError("工作目录已切换，请核对后重新提交")
-            return self._service.submit(self._root, instruction)
+            return self._service.submit(self._root, instruction, after_run)
 
     def confirm(self, run_id, op_id, digest):
         row = self._run(run_id)

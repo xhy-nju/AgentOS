@@ -27,6 +27,7 @@ const A = {
   error: "执行异常",
   explain_failure: "说明原因",
   approved: "用户确认写入",
+  reply_to_user: "回复消息",
   verified: "写入并重新读盘",
 };
 const titles = {
@@ -105,6 +106,8 @@ function header(crumb) {
           a +
           '" aria-label="' +
           t +
+          '" title="' +
+          t +
           '">' +
           I(i) +
           "</button>",
@@ -123,16 +126,17 @@ function sidebar() {
       link(p, I(i) + t, "navItem " + (S.page === p ? "on" : "")),
     )
     .join("");
-  const rows = S.data.rows
-    .slice(0, 3)
+  const rows = S.data.recent
     .map(
       (r) =>
         '<button data-run="' +
         esc(r.run_id) +
         '" class="' +
-        (S.id === r.run_id ? "on" : "") +
+        (S.data.record?.conversation_id === r.conversation_id ? "on" : "") +
         '" title="' +
-        esc(r.task_id) +
+        esc(
+          r.task_id + " · " + dayOf(r.updated_at) + " " + timeOf(r.updated_at),
+        ) +
         '">' +
         I(
           r.task_id === exampleData[1].prompt
@@ -143,7 +147,11 @@ function sidebar() {
         ) +
         '<span class="cut">' +
         esc(caption(r)) +
-        "</span></button>",
+        "</span><time>" +
+        (new Date().toDateString() === dateOf(r.updated_at).toDateString()
+          ? timeOf(r.updated_at)
+          : dayOf(r.updated_at)) +
+        "</time></button>",
     )
     .join("");
   const model = S.data.model;
@@ -158,9 +166,9 @@ function sidebar() {
     ) +
     '<nav class="nav">' +
     nav +
-    '</nav><div class="recent"><div class="sidecaption">最近任务</div>' +
+    '</nav><div class="recent"><div class="sidecaption">最近任务</div><div class="recent-scroll" aria-label="最近工作对话" tabindex="0">' +
     (rows || '<p class="side-empty">提交的任务会保存在这里。</p>') +
-    '</div><div class="sidebottom"><div class="modelbox"><span class="mark">' +
+    '</div></div><div class="sidebottom"><div class="modelbox"><span class="mark">' +
     I("model") +
     "</span><div><b>" +
     esc(model.name === "deepseek-flash" ? "DeepSeek Flash" : model.name) +
@@ -172,14 +180,33 @@ function sidebar() {
   );
 }
 function composer(compact = false) {
+  const tail = compact ? S.data.turns.at(-1) : null;
+  const busy = tail && ["queued", "running", "paused"].includes(tail.status);
+  const wrongFolder = compact && S.data.record.root !== S.data.root;
+  const hint = wrongFolder
+    ? "切换回此对话的工作目录后可继续"
+    : busy
+      ? tail.status === "paused"
+        ? "处理本轮审批或核查后可继续发送"
+        : "本轮结束后可继续发送"
+      : "Ctrl + Enter";
   return (
     '<div class="composer"><textarea id="prompt" maxlength="4000" aria-label="任务指令" placeholder="' +
-    (compact ? "输入另一条指令，新建任务…" : "描述你想交给 AgentOS 的任务…") +
+    (compact ? "继续这段对话…" : "描述你想交给 AgentOS 的任务…") +
     '">' +
     esc(S.draft) +
     '</textarea><div class="composeFoot">' +
-    textButton("files", "folder", folderLabel(), "quiet") +
-    '<i class="fill"></i><span class="key">Ctrl + Enter</span><button data-act="send" class="primary send">发送' +
+    (compact
+      ? '<span class="chat-folder">' +
+        I("folder") +
+        esc(basename(S.data.record.root)) +
+        "</span>"
+      : textButton("files", "folder", folderLabel(), "quiet")) +
+    '<i class="fill"></i><span class="key">' +
+    hint +
+    '</span><button data-act="send" class="primary send" ' +
+    (busy || wrongFolder ? "disabled" : "") +
+    ">发送" +
     I("up") +
     '</button></div></div><p class="scope">' +
     I("shield") +
@@ -323,6 +350,8 @@ function approvalCard(p) {
   );
 }
 function outputCard(out) {
+  if (out.kind === "message")
+    return '<div class="chat-answer">' + esc(out.text) + "</div>";
   const name = esc(out.path),
     open = (txt, cls) => act("result", "open", txt, cls);
   if (out.kind === "table") {
@@ -646,11 +675,12 @@ function terminal(r) {
     "</dd></dl>" +
     actions(
       act(to, to === "edit" ? "pen" : "folder", btn, "primary") +
+        (r.status === "paused" ? act("cancel", "cancel", "结束本轮") : "") +
         act("logs", "log", "查看执行记录"),
     )
   );
 }
-function task(r) {
+function currentResponse(r) {
   const state = stateOf(r);
   let card;
   if (r.proposal) card = approvalCard(r.proposal);
@@ -667,32 +697,10 @@ function task(r) {
       timeline(r, true) +
       actions(act("cancel", "cancel", "取消任务"));
   else card = terminal(r);
-  const file = r.output?.path || r.operation?.path;
-  const type =
-    r.output?.kind === "table" || file?.endsWith(".csv")
-      ? "CSV 表格"
-      : r.operation?.action === "write_summary"
-        ? "会议纪要"
-        : file
-          ? "Markdown 笔记"
-          : "本地任务";
   return (
-    '<div class="inner page">' +
-    pageHead(
-      caption(r),
-      dayOf(r.queued_at) +
-        "　·　" +
-        timeOf(r.queued_at) +
-        "　·　" +
-        basename(r.root),
-      r,
-      type,
-    ) +
-    '<div class="ask">' +
-    I("msg") +
-    "<div><b>你的指令</b><span>" +
-    esc(r.task_id) +
-    '</span></div></div><section class="card pad">' +
+    '<section class="' +
+    (r.output?.kind === "message" ? "plain-response" : "card pad") +
+    '">' +
     card +
     '</section><div class="metaStrip">' +
     act("logs", "log", "执行记录", "quiet") +
@@ -700,8 +708,54 @@ function task(r) {
     esc(r.run_id.slice(0, 8)) +
     "</span>" +
     I("copy") +
-    '</button></div><div class="taskDock">' +
+    "</button></div>"
+  );
+}
+
+function task(r) {
+  const turns = S.data.turns;
+  const messages = turns
+    .map((turn) => {
+      const selected = turn.run_id === r.run_id;
+      const summary =
+        turn.status === "completed" && turn.reply
+          ? turn.reply
+          : (titles[stateOf(turn)] || [turn.status])[0];
+      const response = selected
+        ? currentResponse(r)
+        : '<div class="chat-answer past-answer">' +
+          esc(summary) +
+          '</div><button class="quiet past-detail" data-run="' +
+          esc(turn.run_id) +
+          '">查看本轮详情 ' +
+          I("chev") +
+          "</button>";
+      return (
+        '<article class="chat-turn" data-turn="' +
+        esc(turn.run_id) +
+        '"><div class="ask"><span>' +
+        esc(turn.task_id) +
+        '</span></div><div class="speaker">' +
+        mark() +
+        "<b>AgentOS</b><time>" +
+        timeOf(turn.queued_at) +
+        "</time></div>" +
+        response +
+        "</article>"
+      );
+    })
+    .join("");
+  return (
+    '<div class="conversation"><div class="chat-heading"><div class="inner"><h1 title="' +
+    esc(turns[0].task_id) +
+    '">' +
+    esc(caption(turns[0])) +
+    "</h1><span>" +
+    turns.length +
+    ' 轮对话</span></div></div><div class="chat-scroll" aria-label="工作对话消息"><div class="inner transcript">' +
+    messages +
+    '</div></div><div class="taskDock"><div class="inner">' +
     composer(true) +
-    "</div></div>"
+    "</div></div></div>"
   );
 }

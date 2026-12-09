@@ -19,6 +19,7 @@ import websocket
 from agentos.desktop import launch
 from agentos.desktop_service import prepare_sample
 from agentos.local_files import LocalWorld
+from agentos.queue import TaskQueue
 
 
 def has_viewer(filename):
@@ -58,7 +59,7 @@ class DesktopProbe:
                     page = next(t for t in targets if "desktop_ui/index.html" in t["url"])
                     self.channel = websocket.create_connection(
                         page["webSocketDebuggerUrl"],
-                        timeout=10,
+                        timeout=45,
                         suppress_origin=True,
                         http_no_proxy=["localhost", "127.0.0.1"],
                     )
@@ -229,10 +230,10 @@ def online(p, workspace):
         prompt = f"找出项目待办表中{owner}还没完成的事项，按截止日期升序排列。"
         if owner == "王嘉乐":
             p.click('[data-act="edit"]')
-            p.wait("S.page==='home' && !S.working")
-            p.input("#prompt", prompt)
+            p.wait("S.page==='task' && !S.working && !!document.querySelector('#prompt').value")
+            p.input("#prompt", "换成王嘉乐，其他条件不变。")
             p.click(".send")
-            p.wait("S.page==='task' && !S.working")
+            p.wait(f"S.page==='task' && S.id!=='{rid}' && !S.working && S.data.turns.length===2")
             rid = p.js("S.id")
         else:
             rid = p.submit(prompt)
@@ -243,6 +244,10 @@ def online(p, workspace):
         )
         p.frame(frame)
     rid = p.submit("把会议纪要里的下周行动整理成下周行动.md，每项注明出处。")
+    verify_summary(p, workspace, rid)
+
+
+def verify_summary(p, workspace, rid):
     p.state("needs_approval")
     dest = workspace / "下周行动.md"
     assert not dest.exists()
@@ -331,7 +336,67 @@ def offline(p, workspace, release):
         p.frame("14-error" if stale else "15-review")
 
 
-def verify(base, online_mode):
+def check_chat_window(p, window):
+    # A short viewport forces scrolling even on a large physical monitor.
+    p.protocol(
+        "Emulation.setDeviceMetricsOverride",
+        dict(width=820, height=650, deviceScaleFactor=1, mobile=False),
+    )
+    assert p.js("document.querySelector('.brand img').src === document.querySelector('.art img').src")
+    assert (
+        p.js(
+            "Array.from(document.querySelectorAll('.win button'), b => [b.offsetWidth,b.offsetHeight])"
+        )
+        == [[46, 40]] * 3
+    )
+    p.wait("document.querySelectorAll('.recent-scroll button').length===20")
+    assert p.js("[...document.querySelectorAll('.recent-scroll .cut')].map(e=>e.textContent)") == [
+        f"归档对话 {i}" for i in range(24, 4, -1)
+    ]
+    p.js("document.querySelector('.recent-scroll').scrollTop=10000")
+    assert p.js("document.querySelector('.recent-scroll').scrollTop>0 && window.scrollY===0")
+    p.click(".recent-scroll button:last-child")
+    p.wait("S.page==='task' && S.data.record.task_id==='归档对话 5' && !S.working")
+    p.input("#prompt", "请记住演示代号是霁蓝。")
+    p.click(".send")
+    p.wait("S.data.turns.length===2 && !S.working")
+    p.done("记住代号", p.js("S.id"), "completed")
+    p.input("#prompt", "刚才说的代号是什么？")
+    p.click(".send")
+    p.wait("S.data.turns.length===3 && !S.working")
+    row = p.done("承接上轮", p.js("S.id"), "completed")
+    assert row["output"] == {"kind": "message", "text": "代号是霁蓝。"}
+    assert p.js("document.querySelector('.recent-scroll button').innerText.includes('归档对话 5')")
+    assert p.js("document.querySelectorAll('.chat-turn').length===3")
+    p.click(".newtask")
+    p.wait("S.page==='home' && !S.working")
+    p.click(".recent-scroll button")
+    p.wait("S.page==='task' && S.data.turns.length===3 && !S.working")
+    p.protocol(
+        "Emulation.setDeviceMetricsOverride",
+        dict(width=1440, height=900, deviceScaleFactor=1, mobile=False),
+    )
+    p.frame("工作对话与最近任务")
+
+    def wait_state(state):
+        deadline = monotonic() + 6
+        while str(window.native.WindowState) != state and monotonic() < deadline:
+            sleep(0.05)
+        assert str(window.native.WindowState) == state
+
+    for action, state in [("maximize", "Maximized"), ("maximize", "Normal"), ("minimize", "Minimized")]:
+        p.click(f'[data-window="{action}"]')
+        wait_state(state)
+        if state != "Minimized":
+            p.wait("!S.working")
+    window.restore()
+    wait_state("Normal")
+    p.wait("!S.working")
+    p.click('[data-window="close"]')
+    assert window.events.closed.wait(8), "关闭按钮未关闭窗口"
+
+
+def verify(base, online_mode, *, chat=False):
     from sys import stderr
 
     batch = base.resolve() / uuid4().hex
@@ -339,9 +404,19 @@ def verify(base, online_mode):
     print("Batch", batch, flush=True)
     workspace = prepare_sample(batch)
     release = Event()
+    if chat:
+        queue = TaskQueue(batch / "state" / "desktop.sqlite3")
+        for n in range(1, 25):
+            queue.cancel(queue.submit(f"归档对话 {n}", executor="local-files", root=workspace))
 
     def model(messages):
-        instruction = json.loads(messages[1]["content"])["instruction"]
+        request = json.loads(messages[1]["content"])
+        instruction = request["instruction"]
+        if chat:
+            if instruction == "刚才说的代号是什么？":
+                assert "霁蓝" in request["conversation_history"][-1]["assistant"]
+                return {"role": "assistant", "content": "代号是霁蓝。"}, {}
+            return {"role": "assistant", "content": "记下了，代号是霁蓝。"}, {}
         if "占用" in instruction:
             release.wait(60)
             return fixed_call("explain_failure", reason="已释放测试工作名额")
@@ -368,7 +443,7 @@ def verify(base, online_mode):
 
     errors = []
     with ExitStack() as stack:
-        if not online_mode:
+        if not online_mode and not chat:
             stack.enter_context(patch.object(LocalWorld, "dispatch", response_loss))
         window = launch(batch / "state", workspace, model_call=None if online_mode else model)
         with socket.socket() as listener:
@@ -387,7 +462,12 @@ def verify(base, online_mode):
                     "Emulation.setDeviceMetricsOverride",
                     dict(width=1440, height=900, deviceScaleFactor=2, mobile=False),
                 )
-                (online(probe, workspace) if online_mode else offline(probe, workspace, release))
+                if chat:
+                    check_chat_window(probe, window)
+                elif online_mode:
+                    online(probe, workspace)
+                else:
+                    offline(probe, workspace, release)
                 print("Verified", batch / "verified.json", flush=True)
             except Exception as exc:
                 errors.append(exc)
@@ -405,7 +485,8 @@ def verify(base, online_mode):
                 release.set()
                 if probe.channel:
                     probe.channel.close()
-                window.destroy()
+                if not window.events.closed.is_set():
+                    window.destroy()
 
         webview.start(exercise, gui="edgechromium")
     if errors:
@@ -417,6 +498,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--online", action="store_true")
     mode.add_argument("--faults", action="store_true")
+    mode.add_argument("--chat", action="store_true", help="本地验证多轮对话、最近 20 条和原生窗口按钮")
     parser.add_argument("--output", type=Path, default=Path(".agentos/desktop-acceptance"))
     options = parser.parse_args()
-    verify(options.output, options.online)
+    verify(options.output, options.online, chat=options.chat)

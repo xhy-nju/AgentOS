@@ -203,7 +203,7 @@ function layer() {
     "</section></div>"
   );
 }
-function render() {
+function render(alignRun = null) {
   if (!S.data) return;
   const active = document.activeElement,
     focusId = active?.id,
@@ -211,6 +211,11 @@ function render() {
     end = active?.selectionEnd;
   const top = window.scrollY,
     drawerScroll = document.querySelector(".drawer")?.scrollTop;
+  const recentTop = document.querySelector(".recent-scroll")?.scrollTop || 0;
+  const oldChat = document.querySelector(".chat-scroll");
+  const chatTop = oldChat?.scrollTop || 0;
+  const following =
+    !oldChat || oldChat.scrollHeight - oldChat.clientHeight - chatTop < 40;
   const isHome = S.page === "home";
   const page =
     S.page === "task" && S.data.record
@@ -228,7 +233,7 @@ function render() {
     '">' +
     header(
       {
-        task: "任务详情",
+        task: "工作对话",
         files: "工作目录",
         history: "运行历史",
         home: "新建任务",
@@ -246,6 +251,15 @@ function render() {
   }
   if (drawerScroll != null && S.overlay)
     document.querySelector(".drawer")?.scrollTo(0, drawerScroll);
+  document.querySelector(".recent-scroll").scrollTop = recentTop;
+  const chat = document.querySelector(".chat-scroll");
+  if (chat) {
+    if (alignRun && alignRun !== S.data.turns.at(-1).run_id)
+      chat
+        .querySelector('[data-turn="' + CSS.escape(alignRun) + '"]')
+        ?.scrollIntoView({ block: "start" });
+    else chat.scrollTop = following || alignRun ? chat.scrollHeight : chatTop;
+  }
   window.scrollTo(0, top);
 }
 async function load(id = S.id) {
@@ -257,14 +271,16 @@ async function load(id = S.id) {
   S.id = id;
   return true;
 }
-async function navigate(page, id = null) {
+async function navigate(page, id = null, keepDraft = false) {
+  const previousConversation = S.data?.record?.conversation_id;
   if (!(await load(id))) return;
   S.page = page;
   S.overlay = "";
   S.reader = null;
   S.showDiff = false;
   S.fullProposal = false;
-  S.draft = "";
+  if (!keepDraft || previousConversation !== S.data.record?.conversation_id)
+    S.draft = "";
   S.query = "";
   S.candidate = null;
   if (page === "files") {
@@ -276,7 +292,17 @@ async function navigate(page, id = null) {
     await selectFile(S.selected);
     return;
   }
-  render();
+  render(id);
+  if (page === "task") {
+    document
+      .querySelector(".recent-scroll .on")
+      ?.scrollIntoView({ block: "nearest" });
+    if (!keepDraft)
+      document.querySelector("#prompt").focus({ preventScroll: true });
+  } else if (page === "home") {
+    document.querySelector(".recent-scroll").scrollTop = 0;
+    document.querySelector("#prompt").focus({ preventScroll: true });
+  }
   window.scrollTo(0, 0);
 }
 async function selectFile(name) {
@@ -347,7 +373,7 @@ async function dispatch(b) {
     return;
   }
   if (d.run) {
-    await navigate("task", d.run);
+    await navigate("task", d.run, true);
     return;
   }
   if (d.select !== undefined) {
@@ -372,7 +398,8 @@ async function dispatch(b) {
         document.getElementById("prompt").focus();
         break;
       }
-      const id = await api().submit(v, S.data.root);
+      const parent = S.page === "task" ? S.data.turns.at(-1).run_id : null;
+      const id = await api().submit(v, S.data.root, parent);
       await navigate("task", id);
       break;
     }
@@ -435,7 +462,6 @@ async function dispatch(b) {
     }
     case "edit": {
       const prompt = r.task_id;
-      await navigate("home");
       S.draft = prompt;
       render();
       const el = document.getElementById("prompt");

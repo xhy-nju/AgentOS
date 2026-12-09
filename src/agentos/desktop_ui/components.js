@@ -92,7 +92,7 @@ const exampleData = [
 ];
 
 function mark() {
-  return '<span class="brand-symbol" aria-hidden="true"><i></i><i></i><i></i></span>';
+  return '<img class="brand-prism" src="assets/prism.png" alt="">';
 }
 
 function home() {

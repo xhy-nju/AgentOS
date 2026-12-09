@@ -82,6 +82,11 @@ class TaskQueue:
                         db.execute(f"ALTER TABLE queue_runs ADD COLUMN {declaration}")
                     db.execute("""UPDATE queue_runs SET ready_order=sequence, ready_at=queued_at,
                                   wait_seconds=MAX(0, claimed_at-queued_at)""")
+                if "conversation_id" not in fields:
+                    db.execute("ALTER TABLE queue_runs ADD COLUMN conversation_id TEXT")
+                    db.execute("UPDATE queue_runs SET conversation_id=run_id WHERE executor='local-files'")
+                db.execute("""CREATE INDEX IF NOT EXISTS queue_conversation_turns
+                              ON queue_runs(conversation_id, sequence) WHERE executor='local-files'""")
                 db.execute("""CREATE TABLE IF NOT EXISTS queue_segments (
                     id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, result TEXT NOT NULL)""")
                 db.execute("CREATE INDEX IF NOT EXISTS queue_segments_run ON queue_segments(run_id, id)")
@@ -96,7 +101,7 @@ class TaskQueue:
 
     def submit(self, task_id: str, *, executor="simulate", root=None, world_url=None, split="train",
                max_steps=MAX_STEPS, max_tools=MAX_TOOLS, max_seconds=180, write_approval="manual", extended=False,
-               no_thinking=False, compact_reads=False, program=False, full_suite=False) -> str:
+               no_thinking=False, compact_reads=False, program=False, full_suite=False, after_run=None) -> str:
         if not task_id.strip():
             raise ValueError("任务 ID 不能为空")
         online_config = None
@@ -122,13 +127,31 @@ class TaskQueue:
         elif executor != "simulate":
             raise ValueError("未知执行器")
         run_id = uuid4().hex
-        with closing(self._connect()) as db:
+        if after_run is not None and executor != "local-files":
+            raise ValueError("只有桌面任务支持追加对话")
+        conversation = run_id if executor == "local-files" else None
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if after_run is not None:
+                prior = db.execute("""SELECT conversation_id FROM queue_runs
+                    WHERE run_id=? AND executor='local-files' AND root=?""", (after_run, root)).fetchone()
+                if not prior:
+                    raise ValueError("当前工作目录中没有这段对话")
+                conversation = prior["conversation_id"]
+                latest = db.execute("""SELECT run_id, status FROM queue_runs
+                    WHERE conversation_id=? AND executor='local-files' ORDER BY sequence DESC LIMIT 1""",
+                    (conversation,)).fetchone()
+                if latest["run_id"] != after_run:
+                    raise ValueError("对话已有新消息，请查看最新一轮后再发送")
+                if latest["status"] in {"queued", "running", "paused"}:
+                    raise ValueError("请先完成或取消上一轮，再继续对话")
             db.execute("""
                 INSERT INTO queue_runs (run_id, task_id, status, queued_at, ready_at, ready_order,
-                                        executor, root, world_url, online_config)
+                                        executor, root, world_url, online_config, conversation_id)
                 SELECT :run, :task, 'queued', :now, :now, COALESCE(MAX(ready_order), 0)+1,
-                       :executor, :root, :url, :config FROM queue_runs
-            """, dict(run=run_id, task=task_id, now=time(), executor=executor, root=root, url=world_url, config=online_config))
+                       :executor, :root, :url, :config, :conversation FROM queue_runs
+            """, dict(run=run_id, task=task_id, now=time(), executor=executor, root=root, url=world_url,
+                      config=online_config, conversation=conversation))
         return run_id
 
     def status(self, run_id: str) -> dict | None:
@@ -159,7 +182,9 @@ class TaskQueue:
     def workspace_runs(self, root):
         with closing(self._connect()) as db:
             return [dict(row) for row in db.execute("""
-                SELECT run_id, task_id, status, stop_reason, queued_at FROM queue_runs
+                SELECT run_id, conversation_id, task_id, status, stop_reason, queued_at,
+                       MAX(queued_at, COALESCE(claimed_at,0), COALESCE(finished_at,0),
+                           COALESCE(ready_at,0), COALESCE(cancel_requested_at,0)) AS updated_at FROM queue_runs
                 WHERE executor='local-files' AND root=? ORDER BY sequence DESC
             """, (str(Path(root).resolve()),))]
 

@@ -373,6 +373,13 @@ class LocalWorld:
                 value = self.note_lines(args)
             elif action == "finish_readonly":
                 value = self.finish_readonly(args["path"])
+            elif action == "reply_to_user":
+                text = args["text"]
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("回复内容为空")
+                with closing(connect(self.db)) as db:
+                    put_result(db, self.run_id, {"kind": "message", "text": text.strip()})
+                value = "回复已送达"
             elif action in ("edit_note", "write_summary"):
                 return self.write(action, args, operation_id, previous_wait)
             elif action == "explain_failure":
