@@ -20,7 +20,30 @@ def recent_conversations(rows):
 def result_text(output):
     if output["kind"] == "message":
         return output["text"]
+    if output["kind"] == "search":
+        hits = [f'{c["source"]} 第 {c["line"]} 行 · {c["text"]}' for c in output["citations"][:12]]
+        return "\n".join(
+            [
+                f'在 {output["folder"]} 搜索“{output["query"]}”，{output["count"]} 行匹配。',
+                f'已读 {output["scanned"]} 个文件，跳过 {output["skipped"]} 个。'
+                + ("已达到文件扫描上限。" if output["capped"] else ""),
+                *hits,
+            ]
+        )
     path = output["path"]
+    if output["kind"] == "stats":
+        lines = [
+            f'{g["label"] or "（空值）"} · {g["rows"]} 条'
+            + (f' · {output["sum_column"]}合计 {g["sum"]}' if output["sum_column"] else "")
+            for g in output["groups"][:20]
+        ]
+        return "\n".join(
+            [
+                f'{path} · {output["matched"]}/{output["total"]} 行 · 分组列 {output["group_by"] or "全部"}',
+                *(f'{f["column"]} = {" / ".join(f["values"])}' for f in output["filters"]),
+                *lines,
+            ]
+        )
     if output["kind"] == "table":
         rows = [
             " · ".join(str(row.get(c, "")) for c in output["columns"]) for row in output["rows"][:12]
@@ -37,6 +60,9 @@ def result_text(output):
             ]
         )
     if output["kind"] == "file":
+        if output.get("action") == "export_csv":
+            meta = output["metadata"]
+            return f'已从 {meta["source"]} 导出 {meta["count"]} 条到 {path}\n{output["preview"]}'
         return f'已写入 {path}\n{output.get("preview", "")}'
     return f'{path}\n{output["preview"]}'
 

@@ -316,3 +316,15 @@ main:has(.conversation) {
     padding-inline: 12px 6px;
   }
 }
+.more-examples {
+  margin-top: 10px;
+}
+.more-examples summary {
+  cursor: pointer;
+  padding: 8px 0;
+  color: var(--deep);
+  font-weight: 600;
+}
+.more-examples[open] summary {
+  margin-bottom: 6px;
+}

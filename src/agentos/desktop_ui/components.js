@@ -89,6 +89,39 @@ const exampleData = [
     type: ".md",
     prompt: "把会议纪要里的下周行动整理成下周行动.md，每项注明出处。",
   },
+  {
+    icon: "search",
+    color: "",
+    title: "搜索工作目录",
+    desc: "按关键词找原文，点击出处定位到行。",
+    type: "搜索",
+    prompt: "在会议纪要目录的所有文件中搜索“下周行动”，列出匹配行和出处。",
+  },
+  {
+    icon: "table",
+    color: "csv",
+    title: "按负责人统计",
+    desc: "按条件分组计数，也可对数值列求和。",
+    type: ".csv",
+    prompt: "把项目待办.csv 中未完成的事项按负责人分组，统计每人有几项。",
+  },
+  {
+    icon: "filter",
+    color: "csv",
+    title: "导出筛选结果",
+    desc: "将匹配的全部明细另存为新的 CSV。",
+    type: ".csv",
+    prompt:
+      "从项目待办.csv 中导出所有未完成事项，按截止日期升序，另存为未完成事项.csv。",
+  },
+  {
+    icon: "note",
+    color: "doc",
+    title: "创建或追加笔记",
+    desc: "写一份新笔记，后续消息可继续补充。",
+    type: ".md / .txt",
+    prompt: "新建一份演示备忘.md，正文为“演示前检查投影和样例文件。”",
+  },
 ];
 
 function mark() {
@@ -96,31 +129,32 @@ function mark() {
 }
 
 function home() {
+  const examples = exampleData.map(
+    (e, i) =>
+      '<button class="example" data-example="' +
+      i +
+      '"><span class="tile ' +
+      e.color +
+      '">' +
+      I(e.icon) +
+      "</span><span><b>" +
+      e.title +
+      "</b><small>" +
+      e.desc +
+      '</small></span><span class="fill"></span><span class="filetype">' +
+      e.type +
+      "</span>" +
+      I("corner") +
+      "</button>",
+  );
   return (
     '<div class="inner homeInner"><section class="hero"><div class="heroCopy"><h1>今天想处理<br><em>什么任务？</em></h1><p>用一句话，整理工作目录里的笔记、表格和纪要。</p></div><div class="art" aria-hidden="true"><i class="orbit"></i><i class="orbit alt"></i><img src="assets/prism.png" alt=""></div></section>' +
     composer() +
     '<section class="starters"><div class="sectionTitle"><h2>从示例开始</h2><small>选择后可修改指令</small></div><div class="examplelist">' +
-    exampleData
-      .map(
-        (e, i) =>
-          '<button class="example" data-example="' +
-          i +
-          '"><span class="tile ' +
-          e.color +
-          '">' +
-          I(e.icon) +
-          "</span><span><b>" +
-          e.title +
-          "</b><small>" +
-          e.desc +
-          '</small></span><span class="fill"></span><span class="filetype">' +
-          e.type +
-          "</span>" +
-          I("corner") +
-          "</button>",
-      )
-      .join("") +
-    "</div></section></div>"
+    examples.slice(0, 3).join("") +
+    '</div><details class="more-examples"><summary>更多文件与表格操作</summary><div class="examplelist">' +
+    examples.slice(3).join("") +
+    "</div></details></section></div>"
   );
 }
 

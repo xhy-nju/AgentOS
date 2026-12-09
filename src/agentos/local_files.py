@@ -5,9 +5,11 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 from contextlib import closing
 from datetime import datetime
+from decimal import Decimal, localcontext
 from pathlib import Path, PureWindowsPath
 import tempfile
 from urllib.parse import quote
@@ -19,6 +21,11 @@ TYPES = {".md", ".txt", ".csv"}
 MAX_BYTES = 256 * 1024
 SKIP = {"node_modules", "__pycache__", "venv"}
 MAX_LINES = 500
+DECIMAL_VALUE = re.compile(r"[+-]?(?:[0-9]{1,24}(?:\.[0-9]{0,18})?|\.[0-9]{1,18})")
+WRITE_TYPES = {
+    "edit_note": {".md", ".txt"}, "write_note": {".md", ".txt"},
+    "write_summary": {".md"}, "export_csv": {".csv"},
+}
 
 
 def checksum(data):
@@ -33,7 +40,7 @@ def is_link(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def safe_path(root, name, extensions=TYPES):
+def scoped_path(root, name):
     if not isinstance(name, str) or not name or "\\" in name:
         raise ValueError("请输入工作目录内的相对路径，子目录用 / 分隔")
     parts = name.split("/")
@@ -46,12 +53,19 @@ def safe_path(root, name, extensions=TYPES):
         if is_link(path):
             raise ValueError("工作目录中的链接不可用作工具路径")
     resolved = path.resolve()
-    if not resolved.is_relative_to(root) or resolved.suffix.lower() not in extensions:
+    if not resolved.is_relative_to(root):
+        raise ValueError("路径超出工作目录")
+    return resolved
+
+
+def safe_path(root, name, extensions=TYPES):
+    resolved = scoped_path(root, name)
+    if resolved.suffix.lower() not in extensions:
         raise ValueError("请选择工作目录内的 Markdown、文本或 CSV 文件")
     return resolved
 
 
-def files_in(root):
+def files_in(root, *, limit=200):
     names = []
     for directory, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP
@@ -65,7 +79,7 @@ def files_in(root):
             except ValueError:
                 continue
             names.append(name)
-            if len(names) >= 200:
+            if len(names) >= limit:
                 return names
     return names
 
@@ -102,7 +116,45 @@ def sort_value(value):
                 return 0, datetime.strptime(value, fmt).isoformat()
             except ValueError:
                 pass
-    return 1, value.casefold()
+    if DECIMAL_VALUE.fullmatch(value):
+        return 1, Decimal(value)
+    return 2, value.casefold()
+
+
+def search_workspace(root, query, folder):
+    if not isinstance(query, str) or not query.strip() or len(query) > 160 or "\n" in query or "\r" in query:
+        raise ValueError("请输入 1–160 字的单行关键词")
+    scope = root if folder in ("", ".") else scoped_path(root, folder)
+    if not scope.is_dir() or any(part in SKIP for part in scope.relative_to(root).parts):
+        raise ValueError("请选择可搜索的工作区目录")
+    names = files_in(scope, limit=201)
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    citations = []
+    count = scanned = skipped = matched_files = 0
+    for name in names[:200]:
+        relative = (scope / name).relative_to(root).as_posix()
+        try:
+            data, text = read_data(safe_path(root, relative))
+        except (OSError, ValueError):
+            skipped += 1
+            continue
+        scanned += 1
+        digest = None
+        for number, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):
+            match = pattern.search(line)
+            if not match:
+                continue
+            if digest is None:
+                matched_files += 1
+                digest = checksum(data)
+            count += 1
+            if len(citations) < 50:
+                start, end = max(0, match.start()-70), min(len(line), match.end()+140)
+                snippet = ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
+                citations.append(dict(source=relative, line=number, text=snippet, sha256=digest))
+    return dict(kind="search", query=query, folder=scope.relative_to(root).as_posix(), count=count,
+                matched_files=matched_files, scanned=scanned, skipped=skipped, capped=len(names)>200,
+                citations=citations)
 
 
 def initialize(path):
@@ -182,14 +234,15 @@ class LocalWorld:
             raise ValueError(f"请先读取当前版本的 {name}，文件可能已变更")
         return data, text, digest
 
-    def table(self, args):
-        name = args["path"]
+    def selected_rows(self, name, args):
         _, text, digest = self.observed(name, {".csv"})
         columns, rows = csv_data(text)
         total = len(rows)
-        filters, order = args["filters"], args["sort_by"]
-        if not isinstance(filters, list) or (order and order not in columns):
+        filters, order = args["filters"], args.get("sort_by", "")
+        if not isinstance(filters, list) or not isinstance(order, str) or (order and order not in columns):
             raise ValueError("筛选或排序列不在 CSV 表头中")
+        if type(args.get("descending", False)) is not bool:
+            raise ValueError("排序方向 descending 必须为布尔值")
         for term in filters:
             col, values = term["column"], term["values"]
             if col not in columns or not isinstance(values, list) or not all(isinstance(v, str) for v in values):
@@ -198,9 +251,54 @@ class LocalWorld:
             rows = [r for r in rows if r[col].strip().casefold() in accepted]
         if order:
             rows.sort(key=lambda r: sort_value(r[order]), reverse=bool(args.get("descending", False)))
+        return columns, rows, total, digest
+
+    def table(self, args):
+        name = args["path"]
+        columns, rows, total, digest = self.selected_rows(name, args)
         result = {"kind": "table", "path": name, "columns": columns, "count": len(rows), "total": total,
-                  "rows": rows[:100], "filters": filters, "sort_by": order, "descending": bool(args.get("descending"))}
+                  "rows": rows[:100], "filters": args["filters"], "sort_by": args["sort_by"],
+                  "descending": bool(args.get("descending"))}
         return self.stage_read(result, digest)
+
+    def aggregate(self, args):
+        name, group, metric = args["path"], args.get("group_by", ""), args.get("sum_column", "")
+        deliver = args.get("deliver", True)
+        if type(deliver) is not bool or not isinstance(group, str) or not isinstance(metric, str):
+            raise ValueError("统计列必须为文本，交付选项必须为布尔值")
+        columns, rows, total, digest = self.selected_rows(name, args)
+        if (group and group not in columns) or (metric and metric not in columns):
+            raise ValueError("请使用 CSV 中实际存在的分组列或求和列")
+        buckets = {} if group else {"全部": [0, Decimal(0)]}
+        with localcontext() as context:
+            context.prec = 60
+            for row in rows:
+                key = row[group] if group else "全部"
+                bucket = buckets.setdefault(key, [0, Decimal(0)])
+                bucket[0] += 1
+                if metric:
+                    value = row[metric].strip()
+                    if not DECIMAL_VALUE.fullmatch(value):
+                        raise ValueError(f"列“{metric}”含空值、非十进制数字或超长数字，无法准确求和")
+                    bucket[1] += Decimal(value)
+        groups = [dict(label=k, rows=v[0], sum=format(v[1], "f") if metric else None)
+                  for k, v in sorted(buckets.items())[:100]]
+        stats = dict(kind="stats", path=name, group_by=group, sum_column=metric,
+                     filters=args["filters"], matched=len(rows), total=total, count=len(buckets), groups=groups)
+        self.stage_read(stats, digest)
+        if deliver:
+            return self.finish_readonly(name)
+        return {"groups": groups, "group_count": len(buckets), "matched": len(rows),
+                "next": "这是后续操作的统计依据，继续执行用户要求的操作。"}
+
+    def search(self, args):
+        result = search_workspace(self.root, args["query"], args.get("folder", "."))
+        with closing(connect(self.db)) as db:
+            db.execute("INSERT OR REPLACE INTO local_read_candidates VALUES (?,?,?,?)",
+                       (self.run_id, ".", "", encode(result)))
+        return {"count": result["count"], "matches": [
+            {k: hit[k] for k in ("source", "line", "text")} for hit in result["citations"][:8]],
+            "next": "搜索结果可用 finish_readonly(path='.') 交付；继续写文件时先读取所需来源。"}
 
     def note_lines(self, args):
         name, selected = args["path"], args["lines"]
@@ -222,22 +320,34 @@ class LocalWorld:
                 "next": "只读查询使用 finish_readonly 交付；要求修改或创建文件时继续使用写入工具。"}
 
     def finish_readonly(self, name):
-        current, _ = read_data(safe_path(self.root, name))
         with closing(connect(self.db)) as db:
             row = db.execute("SELECT payload,digest FROM local_read_candidates WHERE run_id=? AND path=?",
                              (self.run_id, name)).fetchone()
-            if not row or checksum(current) != row["digest"]:
-                raise ValueError("请先从当前文件版本筛选或摘录，再交付查询结果")
+            if not row:
+                raise ValueError("请先暂存本轮要交付的查询结果")
             result = json.loads(row["payload"])
-            result["sha256"] = row["digest"]
+            if name == ".":
+                result = search_workspace(self.root, result["query"], result["folder"])
+            elif checksum(read_data(safe_path(self.root, name))[0]) != row["digest"]:
+                raise ValueError("请先从当前文件版本筛选或摘录，再交付查询结果")
+            else:
+                result["sha256"] = row["digest"]
             put_result(db, self.run_id, result)
         return "已交付只读查询结果"
 
     def proposal(self, action, args):
         name = args["path"]
-        path = safe_path(self.root, name, {".md", ".txt"} if action == "edit_note" else {".md"})
+        path = safe_path(self.root, name, WRITE_TYPES[action])
         sources = {}
         citations = []
+        metadata = {}
+        before, original, bom = "", None, False
+        creating = action in {"write_summary", "export_csv"} or (action == "write_note" and args["mode"] == "create")
+        if creating:
+            if path.exists():
+                raise ValueError("目标文件已存在，请选择新的文件名")
+            if not path.parent.is_dir():
+                raise ValueError("输出目录不存在")
         if action == "edit_note":
             data, before, original = self.observed(name, {".md", ".txt"})
             old, new = args["old_line"], args["new_line"]
@@ -250,12 +360,30 @@ class LocalWorld:
             lines[i] = new + lines[i][len(old):]
             after = "".join(lines)
             bom = data.startswith(b"\xef\xbb\xbf")
+        elif action == "write_note":
+            content = args["content"]
+            if not isinstance(content, str) or not content.strip() or args["mode"] not in ("create", "append"):
+                raise ValueError("笔记需要非空正文和 create 或 append 模式")
+            if args["mode"] == "append":
+                data, before, original = self.observed(name, WRITE_TYPES[action])
+                bom = data.startswith(b"\xef\xbb\xbf")
+            ending = re.search(r"\r\n|\r|\n", before)
+            newline = ending.group() if ending else "\n"
+            separator = newline if before and not before.endswith(("\r", "\n")) and not content.startswith(("\r", "\n")) else ""
+            after = before + separator + re.sub(r"\r\n|\r|\n", newline, content)
+            metadata = {"mode": args["mode"]}
+        elif action == "export_csv":
+            source = args["source"]
+            columns, rows, total, digest = self.selected_rows(source, args)
+            sources[source] = digest
+            stream = io.StringIO(newline="")
+            writer = csv.DictWriter(stream, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(rows)
+            after, bom = stream.getvalue(), True
+            metadata = {"source": source, "count": len(rows), "total": total,
+                        "filters": args["filters"], "sort_by": args["sort_by"], "descending": args["descending"]}
         else:
-            if path.exists():
-                raise ValueError("清单文件已存在，请选择新的 Markdown 文件名")
-            if not path.parent.is_dir():
-                raise ValueError("输出目录不存在")
-            before, original, bom = "", None, False
             refs, title = args["items"], args["title"].strip()
             if not title or len(title.splitlines()) != 1 or not isinstance(refs, list) or not refs:
                 raise ValueError("清单需要标题及来自纪要的具体行")
@@ -277,9 +405,9 @@ class LocalWorld:
                 citations.append(dict(source=source, line=line, text=quote_text, sha256=sources[source]))
                 lines.append(f"- [ ] {quote_text}  （来源：[{source} 第 {line} 行]({quote(relative)}#L{line})）")
             after = "\n".join(lines) + "\n"
-        if len(after.encode("utf-8")) > MAX_BYTES:
+        if len(after.encode("utf-8-sig" if bom else "utf-8")) > MAX_BYTES:
             raise ValueError("输出超过单个文件大小限制")
-        return dict(path=name, before=before, after=after, original=original, bom=bom, sources=sources, citations=citations,
+        return dict(path=name, before=before, after=after, original=original, bom=bom, sources=sources, citations=citations, metadata=metadata,
                     diff="\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(),
                                                         fromfile=name, tofile=name, lineterm="")))
 
@@ -306,7 +434,7 @@ class LocalWorld:
                 return ToolReply("ok", "原写入已完成", False)
             if row["state"] != "approved" or previous_wait != "needs_approval":
                 return ToolReply("needs_review", "缺少有效审批，或上次写入结果待核对", False)
-            path = safe_path(self.root, request["path"], {".md", ".txt"})
+            path = safe_path(self.root, request["path"], WRITE_TYPES[action])
             current = checksum(read_data(path)[0]) if path.exists() else None
             if current != request["original"]:
                 raise ValueError("目标文件在审批前后已变化，已停止写入")
@@ -342,7 +470,8 @@ class LocalWorld:
             if not verified:
                 return ToolReply("needs_review", "写入结果无法核实，请打开原文件检查", True)
             result = {"kind": "file", "path": request["path"], "preview": request["after"],
-                      "diff": request["diff"], "sha256": checksum(new)}
+                      "diff": request["diff"], "sha256": checksum(new), "action": action,
+                      "metadata": request.get("metadata", {})}
             if "citations" in request:
                 result["citations"] = request["citations"]
             db.execute("BEGIN IMMEDIATE")
@@ -369,6 +498,10 @@ class LocalWorld:
                 value = self.read(args["path"])
             elif action == "filter_csv":
                 value = self.table(args)
+            elif action == "aggregate_csv":
+                value = self.aggregate(args)
+            elif action == "search_workspace":
+                value = self.search(args)
             elif action == "show_note_lines":
                 value = self.note_lines(args)
             elif action == "finish_readonly":
@@ -380,7 +513,7 @@ class LocalWorld:
                 with closing(connect(self.db)) as db:
                     put_result(db, self.run_id, {"kind": "message", "text": text.strip()})
                 value = "回复已送达"
-            elif action in ("edit_note", "write_summary"):
+            elif action in WRITE_TYPES:
                 return self.write(action, args, operation_id, previous_wait)
             elif action == "explain_failure":
                 return ToolReply("failed", str(args["reason"])[:1000], False)

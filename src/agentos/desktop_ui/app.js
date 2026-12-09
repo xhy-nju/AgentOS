@@ -186,7 +186,7 @@ function layer() {
     (row ? "已定位到第 " + row + " 行" : "UTF-8") +
     '</small></div><div class="codebody">' +
     f.text
-      .split(/\r?\n/)
+      .split(/\r\n|\r|\n/)
       .map(
         (s, i) =>
           '<div class="coderow ' +
@@ -212,6 +212,7 @@ function render(alignRun = null) {
   const top = window.scrollY,
     drawerScroll = document.querySelector(".drawer")?.scrollTop;
   const recentTop = document.querySelector(".recent-scroll")?.scrollTop || 0;
+  const expandedExamples = document.querySelector(".more-examples")?.open;
   const oldChat = document.querySelector(".chat-scroll");
   const chatTop = oldChat?.scrollTop || 0;
   const following =
@@ -242,6 +243,8 @@ function render(alignRun = null) {
     page +
     "</main></div>" +
     layer();
+  if (isHome && expandedExamples)
+    document.querySelector(".more-examples").open = true;
   if (focusId) {
     const el = document.getElementById(focusId);
     if (el && !S.overlay) {

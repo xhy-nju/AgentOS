@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import csv
 from contextlib import ExitStack
 import ctypes
 import json
@@ -396,7 +397,79 @@ def check_chat_window(p, window):
     assert window.events.closed.wait(8), "关闭按钮未关闭窗口"
 
 
-def verify(base, online_mode, *, chat=False):
+def verify_operations(p, workspace):
+    def follow_up(instruction):
+        prior = p.js("S.id")
+        p.input("#prompt", instruction)
+        p.click(".send")
+        p.wait(f"S.id !== '{prior}' && !S.working")
+        return p.js("S.id")
+
+    # Enter through the real example list, then navigate to a matched source.
+    p.click(".more-examples summary")
+    p.click('[data-example="3"]')
+    p.click(".send")
+    p.wait("S.page==='task' && !S.working")
+    row = p.done("跨文件搜索", p.js("S.id"), "completed")
+    found = row["output"]
+    assert found["kind"] == "search" and found["count"] == 2
+    assert {hit["source"] for hit in found["citations"]} == {
+        "会议纪要/产品讨论.md",
+        "会议纪要/工程同步.md",
+    }
+    p.click('[data-source="0"]')
+    p.wait("S.overlay==='source' && !!document.querySelector('.highlight')")
+    assert "下周行动" in p.js("document.querySelector('.highlight').innerText")
+    p.close_drawer()
+
+    source = workspace / "活动报名.csv"
+    original = (
+        "活动,状态,人数,日期\n读书会,确认,2,2026-12-07\n分享会,确认,5,2026-12-06\n"
+        "读书会,取消,7,2026-12-05\n读书会,确认,3,2026-12-08\n"
+    ).encode("utf-8-sig")
+    source.write_bytes(original)
+    rid = p.submit("从活动报名.csv 中筛选状态为确认的记录，按活动分组，分别统计记录条数以及人数合计。")
+    stats = p.done("分组计数与求和", rid, "completed")["output"]
+    assert stats["kind"] == "stats" and {
+        g["label"]: (g["rows"], g["sum"]) for g in stats["groups"]
+    } == {"读书会": (2, "5"), "分享会": (1, "5")}
+    p.frame("grouped-statistics")
+    rid = follow_up("把刚才纳入统计的原始明细按日期升序，另存为已确认报名.csv。")
+    p.state("needs_approval")
+    target = workspace / "已确认报名.csv"
+    assert not target.exists() and p.js("S.data.record.proposal.action") == "export_csv"
+    p.frame("csv-export-approval")
+    p.click('[data-act="approve"]')
+    assert p.done("另存筛选结果", rid, "completed")["output"]["metadata"]["count"] == 3
+    with target.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == ["活动", "状态", "人数", "日期"]
+        assert [(r["活动"], r["人数"], r["状态"]) for r in reader] == [
+            ("分享会", "5", "确认"),
+            ("读书会", "2", "确认"),
+            ("读书会", "3", "确认"),
+        ]
+    assert source.read_bytes() == original
+
+    note = workspace / "演示备忘.md"
+    rid = p.submit("新建演示备忘.md，正文只写一行：演示前检查投影和样例文件。")
+    p.state("needs_approval")
+    assert not note.exists() and p.js("S.data.record.proposal.metadata.mode") == "create"
+    p.click('[data-act="approve"]')
+    p.done("创建笔记", rid, "completed")
+    before = note.read_bytes()
+    assert "演示前检查投影和样例文件。" in before.decode("utf-8-sig")
+    rid = follow_up("在刚才那份备忘末尾再追加一行：演示后收回转接头。")
+    p.state("needs_approval")
+    assert note.read_bytes() == before and p.js("S.data.record.proposal.metadata.mode") == "append"
+    p.click('[data-act="approve"]')
+    row = p.done("追加正文", rid, "completed")
+    assert note.read_bytes().startswith(before)
+    assert note.read_text(encoding="utf-8").splitlines()[-1] == "演示后收回转接头。"
+    assert row["output"]["preview"].splitlines() == note.read_text(encoding="utf-8").splitlines()
+
+
+def verify(base, online_mode, *, chat=False, operations=False):
     from sys import stderr
 
     batch = base.resolve() / uuid4().hex
@@ -462,7 +535,9 @@ def verify(base, online_mode, *, chat=False):
                     "Emulation.setDeviceMetricsOverride",
                     dict(width=1440, height=900, deviceScaleFactor=2, mobile=False),
                 )
-                if chat:
+                if operations:
+                    verify_operations(probe, workspace)
+                elif chat:
                     check_chat_window(probe, window)
                 elif online_mode:
                     online(probe, workspace)
@@ -497,8 +572,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--online", action="store_true")
+    mode.add_argument(
+        "--operations-online", action="store_true", help="用配置的真实模型验收搜索、统计、导出与笔记"
+    )
     mode.add_argument("--faults", action="store_true")
     mode.add_argument("--chat", action="store_true", help="本地验证多轮对话、最近 20 条和原生窗口按钮")
     parser.add_argument("--output", type=Path, default=Path(".agentos/desktop-acceptance"))
     options = parser.parse_args()
-    verify(options.output, options.online, chat=options.chat)
+    verify(
+        options.output,
+        options.online or options.operations_online,
+        chat=options.chat,
+        operations=options.operations_online,
+    )

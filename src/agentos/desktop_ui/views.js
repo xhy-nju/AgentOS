@@ -20,6 +20,10 @@ const A = {
   list_files: "列出工作目录",
   read_file: "读取文件",
   edit_note: "修改笔记",
+  write_note: "创建或追加笔记",
+  search_workspace: "搜索工作目录",
+  aggregate_csv: "统计表格",
+  export_csv: "导出表格",
   show_note_lines: "查询原文",
   filter_csv: "筛选表格",
   finish_readonly: "交付只读结果",
@@ -138,13 +142,7 @@ function sidebar() {
           r.task_id + " · " + dayOf(r.updated_at) + " " + timeOf(r.updated_at),
         ) +
         '">' +
-        I(
-          r.task_id === exampleData[1].prompt
-            ? "table"
-            : r.task_id === exampleData[2].prompt
-              ? "stack"
-              : "note",
-        ) +
+        I(exampleData.find((e) => e.prompt === r.task_id)?.icon || "note") +
         '<span class="cut">' +
         esc(caption(r)) +
         "</span><time>" +
@@ -232,11 +230,15 @@ function pageHead(title, sub = "", r = null, type = "") {
   );
 }
 function diffBody(diff, compact = false) {
+  const lines = (diff || "").split("\n");
+  if (!compact && lines.length > 180)
+    return '<pre class="diffbody pretext">' + esc(diff) + "</pre>";
+  const shortened = compact && lines.length > 60;
   let old = 1,
     next = 1,
     inHunk = false;
   const rows = [];
-  for (const line of (diff || "").split("\n")) {
+  for (const line of shortened ? lines.slice(0, 60) : lines) {
     const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
     if (h) {
       old = +h[1];
@@ -266,6 +268,9 @@ function diffBody(diff, compact = false) {
       )
       .map((r) => r.html)
       .join("") +
+    (shortened
+      ? '<p class="dim">差异较长，可切换到完整差异查看全部内容。</p>'
+      : "") +
     "</div>"
   );
 }
@@ -299,11 +304,12 @@ function notePreview(text, excerptOnly = false) {
   return '<div class="lines">' + (items || "没有符合条件的行") + "</div>";
 }
 function approvalCard(p) {
-  const create = p.action === "write_summary";
+  const create = p.original === null;
+  const summary = p.action === "write_summary";
   const numNew = p.after
     .split(/\r?\n/)
     .filter((s) => s.startsWith("- [ ]")).length;
-  const concise = create && p.citations?.length && !S.fullProposal;
+  const concise = summary && p.citations?.length && !S.fullProposal;
   const body = concise
     ? '<div class="diffbody">' +
       diffLine(1, "+", p.after.split("\n")[0], "add") +
@@ -319,19 +325,37 @@ function approvalCard(p) {
         .join("") +
       "</div>"
     : diffBody(p.diff, !S.fullProposal);
-  const label =
-    (create ? "新建文件 · " + numNew + " 项行动" : "修改预览 · +1 / −1") +
-    " · " +
-    (S.fullProposal ? "收起原文" : "完整差异");
+  const display = {
+    export_csv: [
+      "确认导出表格",
+      p.metadata
+        ? "从 " +
+          esc(p.metadata.source) +
+          " 的 " +
+          p.metadata.total +
+          " 条记录中导出 " +
+          p.metadata.count +
+          " 条，保留原列和所选顺序。"
+        : "",
+      "新 CSV",
+    ],
+    write_note: create
+      ? ["确认创建笔记", "请核对新文件名和正文。", "新建文件"]
+      : ["确认追加笔记", "以下文字将追加到现有笔记末尾。", "追加正文"],
+    write_summary: [
+      "确认创建这份清单",
+      "将新增 1 个 Markdown 文件。请先核对行动项和来源。",
+      "新建文件 · " + numNew + " 项行动",
+    ],
+    edit_note: [
+      "确认这处笔记修改",
+      "AgentOS 将替换 1 行。请核对差异，再决定是否写入。",
+      "修改预览 · +1 / −1",
+    ],
+  }[p.action];
+  const label = display[2] + " · " + (S.fullProposal ? "收起原文" : "完整差异");
   return (
-    head(
-      "shield",
-      create ? "确认创建这份清单" : "确认这处笔记修改",
-      create
-        ? "将新增 1 个 Markdown 文件。请先核对行动项和来源。"
-        : "AgentOS 将替换 1 行。请核对差异，再决定是否写入。",
-      "wait",
-    ) +
+    head("shield", display[0], display[1], "wait") +
     fileBox(
       esc(p.path),
       '<button class="diff-toggle" data-act="proposal">' + label + "</button>",
@@ -352,8 +376,112 @@ function approvalCard(p) {
 function outputCard(out) {
   if (out.kind === "message")
     return '<div class="chat-answer">' + esc(out.text) + "</div>";
+  if (out.kind === "search") {
+    const coverage = [
+      "范围 " + esc(out.folder),
+      "已读 " + out.scanned + " 个文件",
+    ];
+    if (out.skipped) coverage.push(out.skipped + " 个文件无法读取");
+    if (out.capped) coverage.push("已达 200 个候选文件上限");
+    if (out.count > out.citations.length)
+      coverage.push("显示前 " + out.citations.length + " 行");
+    const hits = out.citations
+      .map(
+        (hit, i) =>
+          '<div class="source"><span>' +
+          esc(hit.text) +
+          '</span><button class="ref" data-source="' +
+          i +
+          '">' +
+          I("link") +
+          esc(hit.source) +
+          " · L" +
+          hit.line +
+          "</button></div>",
+      )
+      .join("");
+    return (
+      head(
+        "search",
+        "“" + esc(out.query) + "”匹配 " + out.count + " 行",
+        coverage.join(" · "),
+        "ok",
+      ) +
+      (hits
+        ? '<div class="sourceList">' + hits + "</div>"
+        : '<p class="dim">已读取的文件内没有匹配行。</p>')
+    );
+  }
   const name = esc(out.path),
     open = (txt, cls) => act("result", "open", txt, cls);
+  if (out.kind === "stats") {
+    const rows = out.groups
+      .map(
+        (g) =>
+          "<tr><td>" +
+          esc(g.label || "（空值）") +
+          "</td><td>" +
+          g.rows +
+          "</td>" +
+          (out.sum_column ? "<td>" + esc(g.sum) + "</td>" : "") +
+          "</tr>",
+      )
+      .join("");
+    const table =
+      '<div class="tablewrap"><table><thead><tr><th>' +
+      esc(out.group_by || "分组") +
+      "</th><th>条数</th>" +
+      (out.sum_column ? "<th>" + esc(out.sum_column) + "合计</th>" : "") +
+      "</tr></thead><tbody>" +
+      rows +
+      "</tbody></table></div>";
+    const filters = out.filters.map(
+      (f) => esc(f.column) + " = " + esc(f.values.join(" / ")),
+    );
+    return (
+      head(
+        "table",
+        "统计了 " + out.matched + " 条记录",
+        ["源表共 " + out.total + " 条", ...filters].join(" · "),
+        "ok",
+      ) +
+      fileBox(
+        name,
+        out.count +
+          " 组" +
+          (out.count > out.groups.length ? " · 显示前 100 组" : ""),
+        table,
+        "table",
+      ) +
+      actions(open("打开源表格", "neutral"))
+    );
+  }
+  if (out.action === "write_note" || out.action === "export_csv") {
+    const exported = out.action === "export_csv";
+    const title = exported
+      ? "已导出 " + out.metadata.count + " 条记录"
+      : out.metadata.mode === "create"
+        ? "笔记已创建"
+        : "正文已追加";
+    return (
+      head(
+        exported ? "table" : "note",
+        title,
+        "已重新读取磁盘文件，内容与审批方案一致。",
+        "ok",
+      ) +
+      fileBox(
+        name,
+        exported ? "来源 · " + esc(out.metadata.source) : "笔记正文",
+        '<div class="lines pretext">' + esc(out.preview) + "</div>",
+      ) +
+      actions(
+        open("打开结果文件", "primary") +
+          act("diff", "list", S.showDiff ? "收起差异" : "查看差异"),
+      ) +
+      (S.showDiff ? fileBox(name, "审批时的差异", diffBody(out.diff)) : "")
+    );
+  }
   if (out.kind === "table") {
     const desc =
       (Number.isInteger(out.total)
