@@ -33,6 +33,10 @@ TOOLS = [
 ]
 
 
+class ReadParameterError(ValueError):
+    """A catalogued GET failed local argument validation before any world request."""
+
+
 class AppWorldSession:
     def __init__(self, client, task_id):
         self.client = client
@@ -83,12 +87,15 @@ class AppWorldSession:
             return {k: spec[k] for k in ("description", "parameters")}
         if name != "call_api":
             raise ValueError("Unknown tool.")
-        params = args["params"]
-        if not isinstance(params, dict):
-            raise ValueError("params must be an object.")
+        params = args.get("params")
         allowed = {p["name"] for p in spec["parameters"]}
         required = {p["name"] for p in spec["parameters"] if p["required"]}
-        if not required <= params.keys() <= allowed:
+        if not isinstance(params, dict) or not required <= params.keys() <= allowed:
+            if spec.get("method", "").upper() == "GET":
+                raise ReadParameterError(
+                    f"{app}.{api} was not executed. Supply params as an object. "
+                    f"Required: {sorted(required)}. Allowed: {sorted(allowed)}."
+                )
             raise ValueError("Check required and allowed parameter names with describe_api.")
         # Only catalog identifiers and literal JSON values enter the execution shell.
         output = self.post("/execute", code=f"print(apis.{app}.{api}(**{params!r}))")
@@ -107,10 +114,16 @@ class AppWorldSession:
         return output
 
 
-def decide(client, model, messages):
-    response = client.post("chat/completions", json={
-        "model": model, "messages": messages, "tools": TOOLS, "max_tokens": MAX_OUTPUT_TOKENS,
-    })
+def decide(client, model, messages, *, no_thinking=False, tools=None, low_thinking=False):
+    payload = {
+        "model": model, "messages": messages, "tools": TOOLS if tools is None else tools,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+    }
+    if no_thinking:
+        payload["thinking"] = {"type": "disabled"}
+    elif low_thinking:
+        payload.update(thinking={"type": "enabled"}, reasoning_effort="low")
+    response = client.post("chat/completions", json=payload)
     response.raise_for_status()
     body = response.json()
     return body["choices"][0]["message"], body.get("usage") or {}
@@ -155,15 +168,44 @@ def appworld_execution_failed(output):
     return isinstance(output, str) and output.startswith("Execution failed")
 
 
-def tool_observation(world, call):
+def compact_read_table(world, function, observation):
+    """Encode a complete rectangular GET result once per column, within the observation limit."""
+    if function["name"] != "call_api" or not isinstance(observation, str) or len(observation) > 256_000:
+        return None
+    if not observation.lstrip().startswith("["):
+        return None
+    try:
+        rows = json.loads(observation)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(rows, list) or len(rows) < 3 or not isinstance(rows[0], dict) or not rows[0]:
+        return None
+    args = json.loads(function["arguments"])
+    spec = world.docs[args["app"]][args["api"]]
+    schema = spec.get("response_schemas", {}).get("success", "")
+    if spec.get("method") != "GET" or not isinstance(schema, str) or not schema.startswith("```json\n- "):
+        return None
+    columns = list(rows[0])
+    if not all(isinstance(row, dict) and row.keys() == rows[0].keys() for row in rows):
+        return None
+    table = {"columns": columns, "rows": [[row[k] for k in columns] for row in rows]}
+    content = json.dumps(table, ensure_ascii=False, separators=(",", ":"))
+    return content if len(content) <= min(12_000, len(observation) * 0.8) else None
+
+
+def tool_observation(world, call, *, propagate_read_error=False, compact=False, full_result=False):
     f = call["function"]
     try:
         observation = world.tool(f["name"], f["arguments"])
         ok = not appworld_execution_failed(observation)
     except (KeyError, ValueError, TypeError) as exc:
+        if propagate_read_error and isinstance(exc, ReadParameterError):
+            raise
         observation, ok = {"tool_error": str(exc)}, False
-    content = json.dumps(observation, ensure_ascii=False)
-    if len(content) > 12000:
+    content = compact_read_table(world, f, observation) if compact and ok else None
+    if content is None:
+        content = json.dumps(observation, ensure_ascii=False, separators=(",", ":") if compact else None)
+    if not full_result and len(content) > 12000:
         content = content[:12000] + " [truncated; request a smaller page]"
     return {"role": "tool", "tool_call_id": call["id"], "content": content}, ok
 
@@ -189,9 +231,9 @@ def drive(world, task, model_call, steps, tool_limit, stats):
     return "step_budget"
 
 
-def select_task(root, split, task_id):
-    if split not in {"train", "dev"}:
-        raise ValueError("Only train and dev splits are supported")
+def select_task(root, split, task_id, *, full_suite=False):
+    if split not in ({"dev", "test_normal"} if full_suite else {"train", "dev"}):
+        raise ValueError("Unsupported split for this runner")
     ids = (root / "data" / "datasets" / f"{split}.txt").read_text().splitlines()
     ids = [line.strip() for line in ids if line.strip()]
     if not ids:

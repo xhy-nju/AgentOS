@@ -38,7 +38,7 @@ class Limits:
 
 @dataclass(frozen=True)
 class ToolReply:
-    kind: Literal["ok", "failed", "denied", "needs_approval", "needs_review"]
+    kind: Literal["ok", "failed", "denied", "needs_approval", "needs_review", "invalid_read_params"]
     content: str
     attempted: bool  # True when the gateway dispatched a tool request.
     timed_out: bool = False
@@ -87,7 +87,7 @@ def execute_claimed_run(
     *, run_id: str, db: Path, world, task: dict, experiment: str, limits: Limits,
     model_call: Callable, dispatch: Callable[..., ToolReply], is_cancelled: Callable[[str], bool],
     checkpoint_id: str | None = None, reserve_tokens: Callable[[list], int] | None = None,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] = time.monotonic, notebook=None,
 ) -> dict:
     """Use the same run ID, DB and total limits for every segment of a run.
 
@@ -176,16 +176,24 @@ def execute_claimed_run(
         if reason or stats["tool_calls"] >= limits.max_tools:
             return {"reason": reason or "tool_budget"}
         call = state["pending"][0]
+        cell_reason = ""
         try:
-            reply = dispatch(run_id=run_id, operation_id=operation_id(state), call=call,
-                             previous_wait=state.get("previous_wait", ""))
+            args = dict(run_id=run_id, operation_id=operation_id(state), call=call,
+                        previous_wait=state.get("previous_wait", ""))
+            if notebook is not None and call["function"]["name"] == "run_python":
+                cell = notebook.run(**args, remaining=limits.max_tools - stats["tool_calls"], boundary=boundary)
+                reply, cell_reason = cell.reply, cell.reason
+                stats["tool_calls"] += cell.units
+            else:
+                reply = dispatch(**args)
+                stats["tool_calls"] += int(reply.attempted)
         except (httpx.TimeoutException, TimeoutError) as exc:
             # The request may have taken effect. Only the gateway can reconcile it.
             reply = ToolReply("needs_review", type(exc).__name__, attempted=True, timed_out=True)
+            stats["tool_calls"] += 1
         except Exception as exc:
             stats["tool_calls"] += 1
             return {"reason": "tool_error", "stats": stats, "detail": type(exc).__name__}
-        stats["tool_calls"] += int(reply.attempted)
         stats["tool_timeouts"] += int(reply.timed_out)
         if reply.kind in ("needs_approval", "needs_review"):
             snapshot = uuid4().hex
@@ -197,10 +205,20 @@ def execute_claimed_run(
             return {"waiting": reply.kind, "world_state_id": snapshot, "source_experiment": experiment,
                     "elapsed_seconds": elapsed(), "stats": stats, "detail": reply.content,
                     "reason": boundary()}
+        if reply.kind == "invalid_read_params":
+            stats["read_input_errors"] = stats.get("read_input_errors", 0) + 1
+            # A later action in this batch may depend on the read. Reply to every
+            # model call ID without dispatching siblings, then allow one new decision.
+            observations = [{"role": "tool", "tool_call_id": pending["id"],
+                             "content": reply.content if i == 0 else "Not executed: preceding read was invalid."}
+                            for i, pending in enumerate(state["pending"])]
+            reason = boundary() or ("tool_error" if stats["read_input_errors"] > 1 else "")
+            return {"messages": state["messages"] + observations, "pending": [], "index": 0,
+                    "previous_wait": "", "stats": stats, "reason": reason, "detail": reply.content}
         if reply.kind not in ("ok", "denied", "failed"):
             return {"reason": "tool_error", "stats": stats, "detail": "Unknown gateway decision"}
         observation = {"role": "tool", "tool_call_id": call["id"], "content": reply.content}
-        reason = boundary() or {"denied": "denied", "failed": "tool_error"}.get(reply.kind, "")
+        reason = boundary() or cell_reason or {"denied": "denied", "failed": "tool_error"}.get(reply.kind, "")
         if not reason and call["function"]["name"] == "call_api":
             try:
                 if world.post("/task_completed"):
@@ -232,8 +250,12 @@ def execute_claimed_run(
                 raise ValueError("Run ID already used")
             stats = dict(model_calls=0, tool_calls=0, prompt_tokens=0, completion_tokens=0,
                          usage_reported_calls=0, unsettled_tokens=0, tool_timeouts=0)
+            messages = initial_messages(world, task)
+            if notebook is not None:
+                from .program import PROGRAM_INSTRUCTIONS
+                messages[0]["content"] = PROGRAM_INSTRUCTIONS + "\nAuthorized API index by app:\n" + notebook.index
             inputs = {"task_id": world.task_id, "limits": asdict(limits), "stats": stats,
-                      "messages": initial_messages(world, task), "pending": []}
+                      "messages": messages, "pending": []}
         else:
             if (saved.next != ("pause",) or saved.config["configurable"]["checkpoint_id"] != checkpoint_id
                     or saved.values["limits"] != asdict(limits) or saved.values["task_id"] != world.task_id):

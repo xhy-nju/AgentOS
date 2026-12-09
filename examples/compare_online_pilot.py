@@ -142,6 +142,9 @@ def run_trial(row, args, db):
             ) else []
             submitted = command(db, "submit", task, "--executor", "online", *world, *limits,
                                 "--max-seconds", str(B2_SECONDS), *approval_options,
+                                *(["--no-thinking"] if getattr(args, "no_thinking", False) else []),
+                                *(["--compact-reads"] if getattr(args, "compact_reads", False) else []),
+                                *(["--program"] if getattr(args, "program", False) else []),
                                 *(["--extended"] if args.extended else []))
             row["run_id"] = submitted["run_id"]
             command(db, "worker", "--online", "--once")

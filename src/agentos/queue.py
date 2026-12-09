@@ -95,7 +95,8 @@ class TaskQueue:
         return db
 
     def submit(self, task_id: str, *, executor="simulate", root=None, world_url=None, split="train",
-               max_steps=MAX_STEPS, max_tools=MAX_TOOLS, max_seconds=180, write_approval="manual", extended=False) -> str:
+               max_steps=MAX_STEPS, max_tools=MAX_TOOLS, max_seconds=180, write_approval="manual", extended=False,
+               no_thinking=False, compact_reads=False, program=False, full_suite=False) -> str:
         if not task_id.strip():
             raise ValueError("任务 ID 不能为空")
         online_config = None
@@ -105,7 +106,9 @@ class TaskQueue:
                 raise ValueError("在线执行需要 AppWorld 地址及本地目录")
             root = str(Path(root).resolve())
             config = OnlineConfig.for_task(task_id, root, split, max_steps, max_tools, max_seconds,
-                                           write_approval=write_approval, extended=extended, world_url=world_url)
+                                           write_approval=write_approval, extended=extended, world_url=world_url,
+                                           no_thinking=no_thinking, compact_reads=compact_reads,
+                                           program=program, full_suite=full_suite)
             online_config = json.dumps(asdict(config), allow_nan=False)
         elif executor == "note-replay":
             from .note_replay import TASK

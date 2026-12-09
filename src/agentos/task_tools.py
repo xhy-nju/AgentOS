@@ -5,7 +5,7 @@ import json
 
 import httpx
 
-from .baseline import tool_observation
+from .baseline import ReadParameterError, tool_observation
 from .benchmark import benchmark_apis
 from .note_workflow import NOTE_APIS, appworld_note_dispatch
 from .pilot import SPOTIFY_TASK
@@ -14,7 +14,7 @@ from .runtime import ToolReply
 from .tool_gate import connect, encode
 
 
-def build_task_tools(db, *, run_id, task_id, tool_grants):
+def build_task_tools(db, *, run_id, task_id, tool_grants, compact_reads=False, full_result=False):
     """Return (dispatch, allowed APIs), pinning the trusted grant across restores."""
     grant = tool_grants.get(task_id)
     if not isinstance(grant, dict):
@@ -29,8 +29,8 @@ def build_task_tools(db, *, run_id, task_id, tool_grants):
     elif profile == "spotify-owned-playlists" and grant.keys() == {"profile"}:
         dispatch = appworld_spotify_dispatch(db, owner_run_id=run_id, task_id=task_id)
         apis = SPOTIFY_APIS
-    elif profile == "local-benchmark" and grant.keys() == {"profile", "split", "world_url", "apis"}:
-        apis = benchmark_apis(task_id, grant["split"], grant["world_url"])
+    elif profile in {"local-benchmark", "suite-benchmark"} and grant.keys() == {"profile", "split", "world_url", "apis"}:
+        apis = benchmark_apis(task_id, grant["split"], grant["world_url"], full_suite=profile == "suite-benchmark")
         if task_id == SPOTIFY_TASK or grant["apis"] != apis:
             raise ValueError("本地扩展工具目录与已登记授权不一致")
         owner = run_id
@@ -52,7 +52,11 @@ def build_task_tools(db, *, run_id, task_id, tool_grants):
                 permitted = False
             if not permitted:
                 return ToolReply("denied", "Outside the benchmark catalog", attempted=False)
-            observation, ok = tool_observation(world, call)
+            try:
+                observation, ok = tool_observation(world, call, propagate_read_error=True, compact=compact_reads,
+                                                   full_result=full_result)
+            except ReadParameterError as exc:
+                return ToolReply("invalid_read_params", str(exc), attempted=True)
             return ToolReply("ok" if ok else "failed", observation["content"], attempted=True)
 
     else:

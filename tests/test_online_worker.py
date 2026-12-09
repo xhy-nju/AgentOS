@@ -36,6 +36,22 @@ def dataset(root):
     (manifests / "train.txt").write_text(f"{NOTE}\n{QUERY}\n", encoding="utf-8")
 
 
+def test_no_thinking_is_pinned_on_submit_and_defaults_off_for_old_records(tmp_path, monkeypatch, capsys):
+    from agentos.online import OnlineConfig
+
+    dataset(tmp_path)
+    monkeypatch.setenv("LLM_MODEL_ID", "deepseek-flash")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.deepseek.com")
+    db = tmp_path / "run.db"
+    args = ["--db", str(db), "submit", NOTE, "--executor", "online", "--root", str(tmp_path), "--no-thinking"]
+    assert main(args) == 0
+    run_id = json.loads(capsys.readouterr().out)["run_id"]
+    config = TaskQueue(db).status(run_id)["online_config"]
+    assert config.pop("no_thinking") is True and OnlineConfig(**config).no_thinking is False
+    monkeypatch.setenv("LLM_BASE_URL", "https://other.invalid")
+    assert main(args) != 0
+
+
 @pytest.mark.parametrize(("task", "app", "expected_business_apis", "described_apis"), [
     (NOTE, "simple_note", {"login", "search_notes", "show_note", "update_note"},
      [("simple_note", "login"), ("simple_note", "search_notes"),
