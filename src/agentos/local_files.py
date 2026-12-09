@@ -112,6 +112,9 @@ def initialize(path):
                 run_id TEXT, path TEXT, digest TEXT NOT NULL, PRIMARY KEY(run_id,path));
             CREATE TABLE IF NOT EXISTS local_results (
                 run_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS local_read_candidates (
+                run_id TEXT, path TEXT, digest TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(run_id,path));
             CREATE TABLE IF NOT EXISTS local_events (
                 id INTEGER PRIMARY KEY, run_id TEXT, action TEXT, detail TEXT,
                 at TEXT DEFAULT (strftime('%H:%M:%S','now','localtime')));
@@ -181,8 +184,9 @@ class LocalWorld:
 
     def table(self, args):
         name = args["path"]
-        _, text, _ = self.observed(name, {".csv"})
+        _, text, digest = self.observed(name, {".csv"})
         columns, rows = csv_data(text)
+        total = len(rows)
         filters, order = args["filters"], args["sort_by"]
         if not isinstance(filters, list) or (order and order not in columns):
             raise ValueError("筛选或排序列不在 CSV 表头中")
@@ -194,29 +198,46 @@ class LocalWorld:
             rows = [r for r in rows if r[col].strip().casefold() in accepted]
         if order:
             rows.sort(key=lambda r: sort_value(r[order]), reverse=bool(args.get("descending", False)))
-        result = {"kind": "table", "path": name, "columns": columns, "count": len(rows),
+        result = {"kind": "table", "path": name, "columns": columns, "count": len(rows), "total": total,
                   "rows": rows[:100], "filters": filters, "sort_by": order, "descending": bool(args.get("descending"))}
-        with closing(connect(self.db)) as db:
-            put_result(db, self.run_id, result)
-        return f"找到 {len(rows)} 行"
+        return self.stage_read(result, digest)
 
     def note_lines(self, args):
         name, selected = args["path"], args["lines"]
-        _, text, _ = self.observed(name, {".md", ".txt"})
+        _, text, digest = self.observed(name, {".md", ".txt"})
         lines = text.splitlines()
         if not isinstance(selected, list) or any(type(n) is not int or not 1 <= n <= len(lines) for n in selected):
             raise ValueError("请使用已读笔记中的实际行号")
         selected = sorted(set(selected))
         result = {"kind": "excerpt", "path": name, "count": len(selected),
                   "preview": "\n".join(f"第 {n} 行　{lines[n-1]}" for n in selected)}
+        return self.stage_read(result, digest)
+
+    def stage_read(self, result, digest):
+        # A model may gather excerpts from several files before proposing a summary.
         with closing(connect(self.db)) as db:
+            db.execute("INSERT OR REPLACE INTO local_read_candidates VALUES (?,?,?,?)",
+                       (self.run_id, result["path"], digest, encode(result)))
+        return {"path": result["path"], "count": result["count"],
+                "next": "只读查询使用 finish_readonly 交付；要求修改或创建文件时继续使用写入工具。"}
+
+    def finish_readonly(self, name):
+        current, _ = read_data(safe_path(self.root, name))
+        with closing(connect(self.db)) as db:
+            row = db.execute("SELECT payload,digest FROM local_read_candidates WHERE run_id=? AND path=?",
+                             (self.run_id, name)).fetchone()
+            if not row or checksum(current) != row["digest"]:
+                raise ValueError("请先从当前文件版本筛选或摘录，再交付查询结果")
+            result = json.loads(row["payload"])
+            result["sha256"] = row["digest"]
             put_result(db, self.run_id, result)
-        return f"找到 {len(selected)} 行"
+        return "已交付只读查询结果"
 
     def proposal(self, action, args):
         name = args["path"]
         path = safe_path(self.root, name, {".md", ".txt"} if action == "edit_note" else {".md"})
         sources = {}
+        citations = []
         if action == "edit_note":
             data, before, original = self.observed(name, {".md", ".txt"})
             old, new = args["old_line"], args["new_line"]
@@ -253,11 +274,12 @@ class LocalWorld:
                 if not quote_text or quote_text.startswith("#"):
                     raise ValueError("请引用行动项正文，不能只引用标题")
                 relative = Path(os.path.relpath(self.root / source, path.parent)).as_posix()
+                citations.append(dict(source=source, line=line, text=quote_text, sha256=sources[source]))
                 lines.append(f"- [ ] {quote_text}  （来源：[{source} 第 {line} 行]({quote(relative)}#L{line})）")
             after = "\n".join(lines) + "\n"
         if len(after.encode("utf-8")) > MAX_BYTES:
             raise ValueError("输出超过单个文件大小限制")
-        return dict(path=name, before=before, after=after, original=original, bom=bom, sources=sources,
+        return dict(path=name, before=before, after=after, original=original, bom=bom, sources=sources, citations=citations,
                     diff="\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(),
                                                         fromfile=name, tofile=name, lineterm="")))
 
@@ -321,8 +343,12 @@ class LocalWorld:
                 return ToolReply("needs_review", "写入结果无法核实，请打开原文件检查", True)
             result = {"kind": "file", "path": request["path"], "preview": request["after"],
                       "diff": request["diff"], "sha256": checksum(new)}
+            if "citations" in request:
+                result["citations"] = request["citations"]
             db.execute("BEGIN IMMEDIATE")
             put_result(db, self.run_id, result)
+            db.execute("INSERT INTO local_events(run_id,action,detail) VALUES (?,?,?)",
+                       (self.run_id, "verified", request["path"]))
             db.execute("UPDATE tool_operations SET state='done',result=? WHERE run_id=? AND op_id=?",
                        (encode({"sha256": checksum(new)}), self.run_id, op_id))
             db.commit()
@@ -345,6 +371,8 @@ class LocalWorld:
                 value = self.table(args)
             elif action == "show_note_lines":
                 value = self.note_lines(args)
+            elif action == "finish_readonly":
+                value = self.finish_readonly(args["path"])
             elif action in ("edit_note", "write_summary"):
                 return self.write(action, args, operation_id, previous_wait)
             elif action == "explain_failure":

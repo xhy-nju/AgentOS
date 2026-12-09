@@ -14,7 +14,7 @@ B2 笔记本模式在官方 `test_normal` 上一次通过 95/168 题（56.55%）
 
 在项目根目录双击 [AgentOS-Desktop.cmd](AgentOS-Desktop.cmd)。首次启动会复制一份可修改的演示目录。可以直接用中文查询或更新笔记，按负责人筛选 CSV，也可以把多份会议纪要整理成带出处的 Markdown 清单。窗口使用同一套 B2 队列、审批和检查点，模型沿用项目的 `.env` 配置。
 
-首次安装、现场演示指令、预期磁盘结果及 API 费用范围见 [Windows 桌面演示指南](docs/Windows桌面演示.md)。
+桌面窗口使用 WebView2 渲染本地界面。左侧可查运行历史，审批页可展开完整差异，汇总结果可定位到纪要原文行。[Windows 桌面演示指南](docs/Windows桌面演示.md) · [24 页设计与实机对照](docs/results/2026-12-09-desktop-webview/index.html)
 
 ## 在本地运行
 

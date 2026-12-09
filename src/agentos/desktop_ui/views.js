@@ -1,0 +1,707 @@
+const S = {
+  page: "home",
+  overlay: "",
+  id: null,
+  data: null,
+  draft: "",
+  query: "",
+  selected: "",
+  files: [],
+  file: null,
+  reader: null,
+  candidate: null,
+  showDiff: false,
+  fullProposal: false,
+  working: false,
+  missing: "",
+};
+const A = {
+  model: "模型决策",
+  list_files: "列出工作目录",
+  read_file: "读取文件",
+  edit_note: "修改笔记",
+  show_note_lines: "查询原文",
+  filter_csv: "筛选表格",
+  finish_readonly: "交付只读结果",
+  write_summary: "生成清单",
+  error: "执行异常",
+  explain_failure: "说明原因",
+  approved: "用户确认写入",
+  verified: "写入并重新读盘",
+};
+const titles = {
+  queued: ["排队中", ""],
+  running: ["执行中", "live"],
+  completed: ["已完成", "ok"],
+  cancelled: ["已取消", ""],
+  needs_approval: ["等待确认", "wait"],
+  needs_review: ["需要核查", "wait"],
+  denied: ["已拒绝", "err"],
+  failed: ["执行失败", "err"],
+  stopped: ["已停止", ""],
+  paused: ["已暂停", ""],
+};
+const stateOf = (r) =>
+  ["needs_approval", "needs_review", "denied"].includes(r.stop_reason)
+    ? r.stop_reason
+    : r.status;
+const stampOf = (r) => badge(...(titles[stateOf(r)] || [r.status]));
+const folderLabel = () => esc(S.data.folder);
+const basename = (p) =>
+  String(p || "")
+    .split(/[\\/]/)
+    .pop();
+const stem = (p) => basename(p).replace(/\.[^.]+$/, "");
+const dateOf = (t) => new Date(t * 1000);
+const timeOf = (t, seconds = false) =>
+  t
+    ? dateOf(t).toLocaleTimeString("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        ...(seconds ? { second: "2-digit" } : {}),
+        hour12: false,
+      })
+    : "";
+const dayOf = (t) =>
+  dateOf(t).toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
+const act = (name, icon, label, cls = "neutral", extra = "") =>
+  '<button class="' +
+  cls +
+  '" data-act="' +
+  name +
+  '" ' +
+  extra +
+  ">" +
+  I(icon) +
+  esc(label) +
+  "</button>";
+const excerpt = (s, n = 22) => (s.length > n ? s.slice(0, n) + "…" : s);
+function caption(r) {
+  const match = exampleData.find((e) => e.prompt === r.task_id);
+  if (match) return match.title;
+  const file = r.output?.path || r.operation?.path;
+  if (file && r.operation?.action === "write_summary")
+    return "汇总" + stem(file);
+  if (file && r.operation?.action === "edit_note") return "更新" + stem(file);
+  return excerpt(r.task_id, 22);
+}
+function header(crumb) {
+  return (
+    '<header class="topbar"><div class="crumb pywebview-drag-region">' +
+    I("stack") +
+    '<span>文件工作台</span><span class="sep">/</span><strong>' +
+    crumb +
+    '</strong></div><i class="fill pywebview-drag-region"></i>' +
+    link("folder", I("folder") + folderLabel() + I("down"), "workspace") +
+    '<div class="win">' +
+    [
+      ["minimize", "minus", "最小化"],
+      ["maximize", "square", "最大化或还原"],
+      ["close", "close", "关闭窗口"],
+    ]
+      .map(
+        ([a, i, t]) =>
+          '<button data-window="' +
+          a +
+          '" aria-label="' +
+          t +
+          '">' +
+          I(i) +
+          "</button>",
+      )
+      .join("") +
+    "</div></header>"
+  );
+}
+function sidebar() {
+  const nav = [
+    ["home", "home", "工作台"],
+    ["files", "folder", "工作目录"],
+    ["history", "history", "运行历史"],
+  ]
+    .map(([p, i, t]) =>
+      link(p, I(i) + t, "navItem " + (S.page === p ? "on" : "")),
+    )
+    .join("");
+  const rows = S.data.rows
+    .slice(0, 3)
+    .map(
+      (r) =>
+        '<button data-run="' +
+        esc(r.run_id) +
+        '" class="' +
+        (S.id === r.run_id ? "on" : "") +
+        '" title="' +
+        esc(r.task_id) +
+        '">' +
+        I(
+          r.task_id === exampleData[1].prompt
+            ? "table"
+            : r.task_id === exampleData[2].prompt
+              ? "stack"
+              : "note",
+        ) +
+        '<span class="cut">' +
+        esc(caption(r)) +
+        "</span></button>",
+    )
+    .join("");
+  const model = S.data.model;
+  return (
+    '<aside><div class="brand pywebview-drag-region">' +
+    mark() +
+    "<span>AgentOS</span></div>" +
+    link(
+      "home",
+      I("plus") + '新建任务<span class="shortcut">Ctrl N</span>',
+      "newtask",
+    ) +
+    '<nav class="nav">' +
+    nav +
+    '</nav><div class="recent"><div class="sidecaption">最近任务</div>' +
+    (rows || '<p class="side-empty">提交的任务会保存在这里。</p>') +
+    '</div><div class="sidebottom"><div class="modelbox"><span class="mark">' +
+    I("model") +
+    "</span><div><b>" +
+    esc(model.name === "deepseek-flash" ? "DeepSeek Flash" : model.name) +
+    '</b><small><i class="dot ' +
+    (model.configured ? "green" : "") +
+    '"></i>' +
+    (model.configured ? "已配置模型" : "尚未配置模型") +
+    "</small></div></div></div></aside>"
+  );
+}
+function composer(compact = false) {
+  return (
+    '<div class="composer"><textarea id="prompt" maxlength="4000" aria-label="任务指令" placeholder="' +
+    (compact ? "输入另一条指令，新建任务…" : "描述你想交给 AgentOS 的任务…") +
+    '">' +
+    esc(S.draft) +
+    '</textarea><div class="composeFoot">' +
+    textButton("files", "folder", folderLabel(), "quiet") +
+    '<i class="fill"></i><span class="key">Ctrl + Enter</span><button data-act="send" class="primary send">发送' +
+    I("up") +
+    '</button></div></div><p class="scope">' +
+    I("shield") +
+    "模型会读取所选文件，写入前由你确认。</p>"
+  );
+}
+function pageHead(title, sub = "", r = null, type = "") {
+  return (
+    '<div class="pageHeader"><div>' +
+    (type
+      ? '<div class="kicker">' +
+        I(type === "CSV 表格" ? "table" : "note") +
+        type +
+        "</div>"
+      : "") +
+    "<h1>" +
+    esc(title) +
+    "</h1><p>" +
+    esc(sub) +
+    "</p></div>" +
+    (r ? stampOf(r) : "") +
+    "</div>"
+  );
+}
+function diffBody(diff, compact = false) {
+  let old = 1,
+    next = 1,
+    inHunk = false;
+  const rows = [];
+  for (const line of (diff || "").split("\n")) {
+    const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    if (h) {
+      old = +h[1];
+      next = +h[2];
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
+    const v = line.slice(1);
+    if (line.startsWith("+"))
+      rows.push({ change: true, html: diffLine(next++, "+", v, "add") });
+    else if (line.startsWith("-"))
+      rows.push({ change: true, html: diffLine(old++, "−", v, "drop") });
+    else if (line.startsWith(" ")) {
+      if (v.trim() || !compact)
+        rows.push({ change: false, html: diffLine(next, "", v) });
+      old++;
+      next++;
+    }
+  }
+  return (
+    '<div class="diffbody">' +
+    rows
+      .filter(
+        (r, i) =>
+          !compact || r.change || rows[i + 1]?.change || rows[i - 1]?.change,
+      )
+      .map((r) => r.html)
+      .join("") +
+    "</div>"
+  );
+}
+function notePreview(text, excerptOnly = false) {
+  const lines = text.split(/\r?\n/);
+  const items = lines
+    .map((s, i) => {
+      const extract = excerptOnly && s.match(/^第 (\d+) 行　(.*)$/);
+      const row = extract ? extract[2] : s;
+      const check = row.match(/^\s*[-*] \[([ xX])\]\s*(.*)$/);
+      if (!row.trim() || (!excerptOnly && !check)) return "";
+      return (
+        '<div class="checkline">' +
+        I(
+          check ? (check[1] === " " ? "square" : "checkBox") : "note",
+          check && check[1] !== " " ? "done" : "",
+        ) +
+        esc(check ? check[2] : row) +
+        "<small>第 " +
+        (extract ? extract[1] : i + 1) +
+        " 行</small></div>"
+      );
+    })
+    .join("");
+  // Preserve headings and prose for non-checklist documents (including mixed-content notes).
+  const plain = lines.filter(
+    (s) => s.trim() && !/^\s*(?:#|[-*] \[[ xX]\])/.test(s),
+  );
+  if (!excerptOnly && (!items || plain.length))
+    return '<div class="lines pretext">' + esc(text) + "</div>";
+  return '<div class="lines">' + (items || "没有符合条件的行") + "</div>";
+}
+function approvalCard(p) {
+  const create = p.action === "write_summary";
+  const numNew = p.after
+    .split(/\r?\n/)
+    .filter((s) => s.startsWith("- [ ]")).length;
+  const concise = create && p.citations?.length && !S.fullProposal;
+  const body = concise
+    ? '<div class="diffbody">' +
+      diffLine(1, "+", p.after.split("\n")[0], "add") +
+      p.citations
+        .map((c, i) =>
+          diffLine(
+            i + 3,
+            "+",
+            "- [ ] " + c.text + " ［" + c.source + " · L" + c.line + "］",
+            "add",
+          ),
+        )
+        .join("") +
+      "</div>"
+    : diffBody(p.diff, !S.fullProposal);
+  const label =
+    (create ? "新建文件 · " + numNew + " 项行动" : "修改预览 · +1 / −1") +
+    " · " +
+    (S.fullProposal ? "收起原文" : "完整差异");
+  return (
+    head(
+      "shield",
+      create ? "确认创建这份清单" : "确认这处笔记修改",
+      create
+        ? "将新增 1 个 Markdown 文件。请先核对行动项和来源。"
+        : "AgentOS 将替换 1 行。请核对差异，再决定是否写入。",
+      "wait",
+    ) +
+    fileBox(
+      esc(p.path),
+      '<button class="diff-toggle" data-act="proposal">' + label + "</button>",
+      body,
+    ) +
+    actions(
+      act(
+        "approve",
+        "check",
+        create ? "确认创建" : "确认写入",
+        "primary",
+        'data-op="' + esc(p.op_id) + '" data-digest="' + esc(p.digest) + '"',
+      ) + link("cancel", "取消任务", "neutral"),
+      "审批前磁盘文件保持原样",
+    )
+  );
+}
+function outputCard(out) {
+  const name = esc(out.path),
+    open = (txt, cls) => act("result", "open", txt, cls);
+  if (out.kind === "table") {
+    const desc =
+      (Number.isInteger(out.total)
+        ? "已从原表的 " + out.total + " 条记录中筛选"
+        : "筛选已完成") +
+      (out.sort_by
+        ? "，按" +
+          esc(out.sort_by) +
+          (out.descending ? "降序" : "升序") +
+          "排列。"
+        : "。");
+    const filters =
+      out.filters
+        .map(
+          (x) =>
+            '<span class="chip">' +
+            I("filter") +
+            esc(x.column) +
+            " = " +
+            esc(x.values.join(" / ")) +
+            "</span>",
+        )
+        .join("") +
+      (out.sort_by
+        ? '<span class="chip">' +
+          I("sort") +
+          esc(out.sort_by) +
+          (out.descending ? " ↓" : " ↑") +
+          "</span>"
+        : "");
+    const cols = out.columns;
+    const table =
+      '<div class="tablewrap"><table><thead><tr>' +
+      cols
+        .map(
+          (c) =>
+            "<th>" +
+            esc(c) +
+            (c === out.sort_by ? (out.descending ? " ↓" : " ↑") : "") +
+            "</th>",
+        )
+        .join("") +
+      "</tr></thead><tbody>" +
+      out.rows
+        .map(
+          (row) =>
+            "<tr>" +
+            cols
+              .map(
+                (c, i) =>
+                  "<td" +
+                  (c === out.sort_by ? ' class="mono"' : "") +
+                  ">" +
+                  (i === 0
+                    ? "<b>" + esc(row[c]) + "</b>"
+                    : c === "状态"
+                      ? '<span class="cellStatus ' +
+                        (row[c] === "待开始" ? "idle" : "") +
+                        '"><i class="dot"></i>' +
+                        esc(row[c]) +
+                        "</span>"
+                      : esc(row[c])) +
+                  "</td>",
+              )
+              .join("") +
+            "</tr>",
+        )
+        .join("") +
+      "</tbody></table></div>";
+    return (
+      head("table", "找到 " + out.count + " 条匹配事项", desc, "ok") +
+      '<div class="filters">' +
+      filters +
+      "</div>" +
+      fileBox(
+        name,
+        "只读 · " +
+          out.count +
+          (out.total != null ? " / " + out.total : "") +
+          " 行" +
+          (out.rows.length < out.count
+            ? " · 显示前 " + out.rows.length + " 行"
+            : ""),
+        table,
+        "table",
+      ) +
+      actions(
+        open("打开源表格", "neutral") +
+          act(
+            "edit",
+            "pen",
+            out.filters.some((f) => f.column === "负责人")
+              ? "更换负责人"
+              : "修改筛选条件",
+            "quiet",
+          ),
+      )
+    );
+  }
+  if (out.kind === "excerpt")
+    return (
+      head(
+        "book",
+        "找到 " + out.count + " 条匹配的原文",
+        "按原文行号摘录，查询完成后文件保持原样。",
+        "ok",
+      ) +
+      fileBox(name, "只读 · 原文摘录", notePreview(out.preview, true)) +
+      actions(open("打开原笔记", "neutral"))
+    );
+  if (out.citations?.length) {
+    const lines = out.citations
+      .map(
+        (c, i) =>
+          '<div class="source">' +
+          I("square") +
+          "<span>" +
+          esc(c.text) +
+          '</span><button class="ref" data-source="' +
+          i +
+          '">' +
+          I("link") +
+          esc(basename(c.source)) +
+          " · L" +
+          Number(c.line) +
+          "</button></div>",
+      )
+      .join("");
+    return (
+      head(
+        "check",
+        esc(stem(out.path)) + "清单已生成",
+        "从 " +
+          new Set(out.citations.map((c) => c.source)).size +
+          " 份纪要中整理出 " +
+          out.citations.length +
+          " 项行动，已写入工作目录。",
+        "ok",
+      ) +
+      fileBox(
+        name,
+        out.citations.length + " 项行动 · 原文可追溯",
+        '<div class="sourceList">' + lines + "</div>",
+      ) +
+      actions(
+        open("打开结果文件", "primary"),
+        "输出位置　" + esc(basename(S.data.record.root)) + " / " + name,
+      )
+    );
+  }
+  return (
+    head(
+      "check",
+      "修改已写入",
+      "已重新读取磁盘文件，写入内容与审批方案一致。",
+      "ok",
+    ) +
+    fileBox(name, "文件内容预览", notePreview(out.preview)) +
+    actions(
+      open("打开结果文件", "primary") +
+        act("diff", "list", S.showDiff ? "收起差异" : "查看差异"),
+    ) +
+    (S.showDiff ? fileBox(name, "审批时的差异", diffBody(out.diff)) : "")
+  );
+}
+function timeline(r, short = false) {
+  const events = [
+    [
+      "done",
+      "已接收指令",
+      "已生成运行 ID，任务已保存。",
+      timeOf(r.queued_at, true),
+    ],
+  ];
+  if (r.claimed_at)
+    events.push([
+      "done",
+      "已领取任务",
+      "工作进程已领取这次运行。",
+      timeOf(r.claimed_at, true),
+    ]);
+  for (const e of r.events)
+    events.push([
+      "done",
+      esc(A[e.action] || e.action),
+      esc(e.detail || e.action),
+      esc(e.at),
+    ]);
+  if (r.status === "queued")
+    events.push([
+      "active",
+      "等待可用工作进程",
+      r.queue_position
+        ? "前方还有 " + (r.queue_position - 1) + " 个任务。"
+        : "等待调度。",
+      "排队中",
+    ]);
+  else if (r.status === "running")
+    events.push([
+      "active",
+      r.cancel_requested_at ? "正在取消" : "执行中",
+      "等待工作进程返回下一项结果。",
+      "",
+    ]);
+  else
+    events.push([
+      r.status === "completed" ? "done" : "active",
+      esc((titles[stateOf(r)] || [r.status])[0]),
+      esc(r.stop_reason || ""),
+      timeOf(r.finished_at, true),
+    ]);
+  return toolsTimeline(short ? events.slice(-3) : events);
+}
+function terminal(r) {
+  const reason = r.stop_reason,
+    op = r.operation;
+  const prior = r.proposal || op;
+  const step = r.events.filter((e) => e.action !== "model").at(-1);
+  const detail =
+    r.result?.detail ||
+    r.events.filter((e) => e.action === "error").at(-1)?.detail ||
+    reason ||
+    "";
+  const isBudget = [
+    "step_budget",
+    "tool_budget",
+    "time_budget",
+    "token_budget",
+  ].includes(reason);
+  let data;
+  if (r.status === "cancelled")
+    data = [
+      "cancel",
+      "任务已取消",
+      op?.state === "pending"
+        ? "本次在审批前取消，未执行本次文件写入。"
+        : "运行已停止，可在执行记录中核对已执行的步骤。",
+      "mute",
+      "取消位置",
+      op?.state === "pending" ? "等待用户确认" : "任务队列",
+      "目标文件",
+      prior?.path || "未记录",
+      "edit",
+      "重新编辑指令",
+    ];
+  else if (reason === "needs_review")
+    data = [
+      "scan",
+      "需要人工核查",
+      "写入结果暂时无法验证。请先打开目标文件，核对当前内容。",
+      "wait",
+      "待核查环节",
+      detail,
+      "目标文件",
+      prior?.path || "见执行记录",
+      prior ? "target" : "files",
+      "查看目标文件",
+    ];
+  else if (reason === "denied")
+    data = [
+      "lock",
+      "工具访问已被拒绝",
+      detail,
+      "err",
+      "停止原因",
+      reason,
+      "权限范围",
+      "当前工作目录内的已注册工具",
+      "files",
+      "查看允许使用的文件",
+    ];
+  else if (isBudget)
+    data = [
+      "clock",
+      {
+        step_budget: "已达到模型决策上限",
+        tool_budget: "已达到工具调用上限",
+        time_budget: "已达到时间上限",
+        token_budget: "已达到 token 上限",
+      }[reason],
+      "本次运行已停止。可缩小任务范围后重新提交。",
+      "mute",
+      "停止原因",
+      reason,
+      "已用预算",
+      String(r.result?.stats?.model_calls ?? 0) +
+        " 次模型决策 / " +
+        String(r.result?.stats?.tool_calls ?? 0) +
+        " 次工具调用",
+      "edit",
+      "调整指令",
+    ];
+  else
+    data = [
+      "warning",
+      op ? "写入已停止" : "任务已停止",
+      reason === "model_error"
+        ? r.events.filter((e) => e.action === "error").at(-1)?.detail || detail
+        : detail,
+      "err",
+      "出错步骤",
+      step ? A[step.action] || step.action : reason,
+      "目标文件",
+      prior?.path || "见执行记录",
+      "files",
+      "查看工作目录",
+    ];
+  const [icon, title, desc, tone, l1, v1, l2, v2, to, btn] = data;
+  return (
+    head(icon, title, esc(desc), tone) +
+    '<dl class="detailkv"><dt>' +
+    l1 +
+    "</dt><dd>" +
+    esc(v1) +
+    "</dd><dt>" +
+    l2 +
+    "</dt><dd>" +
+    esc(v2) +
+    "</dd></dl>" +
+    actions(
+      act(to, to === "edit" ? "pen" : "folder", btn, "primary") +
+        act("logs", "log", "查看执行记录"),
+    )
+  );
+}
+function task(r) {
+  const state = stateOf(r);
+  let card;
+  if (r.proposal) card = approvalCard(r.proposal);
+  else if (state === "completed" && r.output) card = outputCard(r.output);
+  else if (["queued", "running"].includes(state))
+    card =
+      head(
+        state === "queued" ? "clock" : "model",
+        state === "queued" ? "任务已进入队列" : "正在处理你的指令",
+        state === "queued"
+          ? "工作进程空闲后，会自动开始处理。"
+          : "工具进度来自当前任务的执行记录。",
+      ) +
+      timeline(r, true) +
+      actions(act("cancel", "cancel", "取消任务"));
+  else card = terminal(r);
+  const file = r.output?.path || r.operation?.path;
+  const type =
+    r.output?.kind === "table" || file?.endsWith(".csv")
+      ? "CSV 表格"
+      : r.operation?.action === "write_summary"
+        ? "会议纪要"
+        : file
+          ? "Markdown 笔记"
+          : "本地任务";
+  return (
+    '<div class="inner page">' +
+    pageHead(
+      caption(r),
+      dayOf(r.queued_at) +
+        "　·　" +
+        timeOf(r.queued_at) +
+        "　·　" +
+        basename(r.root),
+      r,
+      type,
+    ) +
+    '<div class="ask">' +
+    I("msg") +
+    "<div><b>你的指令</b><span>" +
+    esc(r.task_id) +
+    '</span></div></div><section class="card pad">' +
+    card +
+    '</section><div class="metaStrip">' +
+    act("logs", "log", "执行记录", "quiet") +
+    '<button class="quiet" data-act="copy"><span class="mono">Run ' +
+    esc(r.run_id.slice(0, 8)) +
+    "</span>" +
+    I("copy") +
+    '</button></div><div class="taskDock">' +
+    composer(true) +
+    "</div></div>"
+  );
+}

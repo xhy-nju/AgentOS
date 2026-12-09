@@ -114,6 +114,8 @@ def test_csv_uses_actual_headers_quoted_values_and_dates(world):
     assert world.read(path.name)["columns"] == ["Owner", "Title", "Due"]
     args = {"path": path.name, "filters": [{"column": "Owner", "values": ["a,b"]}], "sort_by": "Due"}
     assert dispatch(world, "filter_csv", args).kind == "ok"
+    assert not world.post("/task_completed")
+    assert dispatch(world, "finish_readonly", {"path": path.name}).kind == "ok"
     with closing(sqlite3.connect(world.db)) as db:
         result = json.loads(db.execute("SELECT payload FROM local_results").fetchone()[0])
     assert [r["Title"] for r in result["rows"]] == ["earlier", "later"]
@@ -125,8 +127,26 @@ def test_note_query_returns_only_original_matching_lines(world):
     world.read(name)
     assert dispatch(world, "show_note_lines", {"path": name, "lines": [999]}).kind == "failed"
     assert dispatch(world, "show_note_lines", {"path": name, "lines": [5]}).kind == "ok"
+    assert not world.post("/task_completed")
+    assert dispatch(world, "finish_readonly", {"path": name}).kind == "ok"
     with closing(sqlite3.connect(world.db)) as db:
         result = json.loads(db.execute("SELECT payload FROM local_results").fetchone()[0])
         assert db.execute("SELECT count(*) FROM tool_operations").fetchone()[0] == 0
     assert result["preview"] == "第 5 行　- [x] 燕麦片"
     assert (world.root / name).read_bytes() == original
+
+
+def test_excerpts_from_two_minutes_do_not_complete_a_requested_file(world):
+    names = ["会议纪要/产品讨论.md", "会议纪要/工程同步.md"]
+    for name in names:
+        world.read(name)
+        assert dispatch(world, "show_note_lines", {"path": name, "lines": [7, 8]}).kind == "ok"
+    assert not world.post("/task_completed")
+    refs = [{"source": name, "line": 7} for name in names]
+    args = {"path": "行动清单.md", "title": "行动清单", "items": refs}
+    intent = dispatch(world, "write_summary", args)
+    assert intent.kind == "needs_approval" and not world.post("/task_completed")
+    assert not (world.root / args["path"]).exists()
+    assert approve(world.db, world.run_id, "edit", json.loads(intent.content)["digest"])
+    assert dispatch(world, "write_summary", args, wait="needs_approval").kind == "ok"
+    assert world.post("/task_completed") and (world.root / args["path"]).is_file()

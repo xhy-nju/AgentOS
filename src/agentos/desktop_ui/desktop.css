@@ -1,0 +1,130 @@
+.win button {
+  padding: 0;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 22px;
+  color: inherit;
+}
+.topbar .fill,
+.brand {
+  cursor: default;
+}
+.recent button span,
+.historyList button span,
+.modelbox > div {
+  min-width: 0;
+}
+.recent .cut,
+.historyList b,
+.modelbox b {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pageHeader h1,
+.ask span,
+.filehead,
+.readername,
+.detailkv dd,
+.dirbar,
+.folderpick {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.pageHeader > div {
+  min-width: 0;
+}
+.filehead small {
+  flex-shrink: 0;
+}
+.document .diffline span,
+.source > span {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.document .diffbody,
+.document .lines,
+.sourceList {
+  max-height: 290px;
+  overflow: auto;
+}
+.preview .pretext {
+  max-height: 42vh;
+  overflow: auto;
+}
+.tablewrap {
+  max-height: 320px;
+}
+.tablewrap th {
+  position: sticky;
+  top: 0;
+}
+.actions {
+  flex-wrap: wrap;
+}
+.ref {
+  flex-shrink: 1;
+  white-space: normal;
+}
+.sidebottom {
+  padding-top: 8px;
+}
+.shell {
+  min-height: 100vh;
+}
+.kicker .ico {
+  flex-shrink: 0;
+}
+.ask span {
+  white-space: pre-wrap;
+}
+.diffline b {
+  font-weight: 600;
+}
+.toast[role="alert"] {
+  max-width: 80vw;
+}
+.recent {
+  overflow-y: auto;
+  min-height: 70px;
+}
+.modalfoot {
+  flex-wrap: wrap;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.drawer .subtitle {
+  margin: 12px 0;
+}
+.historyList button > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.historyList b {
+  max-width: 65ch;
+}
+.topbar > .fill {
+  align-self: stretch;
+}
+.diff-toggle {
+  font: inherit;
+  color: inherit;
+  padding: 0;
+}
+.diff-toggle:hover {
+  text-decoration: underline;
+}
+.folderpick > div {
+  min-width: 0;
+  flex: 1;
+}
+.folderpick small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
