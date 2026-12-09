@@ -32,7 +32,8 @@ def run_queue_command(args: argparse.Namespace) -> int:
         queue = TaskQueue(args.db)
         if args.command == "submit":
             options = dict(root=args.root, world_url=args.world_url) if args.executor != "simulate" else {}
-            for name in ("split", "max_steps", "max_tools", "max_seconds", "write_approval", "extended"):
+            for name in ("split", "max_steps", "max_tools", "max_seconds", "write_approval", "extended",
+                         "no_thinking", "compact_reads", "program", "full_suite"):
                 if hasattr(args, name):
                     if args.executor != "online":
                         raise ValueError("提交时的集合与预算选项需要 --executor online")
@@ -83,8 +84,15 @@ def main(argv: list[str] | None = None) -> int:
     submit = commands.add_parser("submit", help="将任务持久化入队并返回运行 ID")
     submit.add_argument("task_id")
     submit.add_argument("--executor", choices=["simulate", "note-replay", "online"], default="simulate")
-    submit.add_argument("--split", choices=["train", "dev"], default=argparse.SUPPRESS)
-    submit.add_argument("--extended", action="store_true", default=argparse.SUPPRESS, help="使用本机 12 题扩展评测清单")
+    submit.add_argument("--split", choices=["train", "dev", "test_normal"], default=argparse.SUPPRESS)
+    catalogs = submit.add_mutually_exclusive_group()
+    catalogs.add_argument("--extended", action="store_true", default=argparse.SUPPRESS, help="使用本机 12 题扩展评测清单")
+    catalogs.add_argument("--full-suite", action="store_true", default=argparse.SUPPRESS, help="使用正式本地评测的冻结工具目录")
+    submit.add_argument("--program", action="store_true", default=argparse.SUPPRESS, help="启用带工具网关的持久 Python 笔记本")
+    submit.add_argument("--no-thinking", action="store_true", default=argparse.SUPPRESS,
+                        help="关闭 DeepSeek Flash 思考以减少逐轮输出，随任务保存")
+    submit.add_argument("--compact-reads", action="store_true", default=argparse.SUPPRESS,
+                        help="实验选项：普通扩展任务以列名和数据行返回符合条件的只读列表")
     submit.add_argument("--max-steps", type=int, default=argparse.SUPPRESS, help="在线模型请求上限，默认 18")
     submit.add_argument("--max-tools", type=int, default=argparse.SUPPRESS, help="在线工具请求上限，默认 32")
     submit.add_argument("--max-seconds", type=float, default=argparse.SUPPRESS, help="在线任务累计执行时限，默认 180 秒")

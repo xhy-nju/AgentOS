@@ -62,6 +62,36 @@ def test_cancel_after_inflight_tool_persists_its_observation(worker):
         assert values["pending"] == [call(2)]
 
 
+@pytest.mark.parametrize("corrected,reason", [(True, "task_completed"), (False, "tool_error")])
+def test_invalid_read_releases_one_correction_and_skips_batch_siblings(worker, corrected, reason):
+    invalid = ToolReply("invalid_read_params", "Required: song_id", attempted=True)
+    worker["limits"] = Limits(3, 3, 60)
+    worker["world"].post.return_value = True
+    worker["world"].post.side_effect = None
+    worker["dispatch"].side_effect = [invalid, ToolReply("ok", "done", True) if corrected else invalid]
+    followup = {"id": "corrected", "function": {"name": "call_api", "arguments": "{}"}}
+    first_read = {"id": "invalid", "function": {"name": "call_api", "arguments": "{}"}}
+    sibling = {"id": "sibling-write", "function": {"name": "call_api", "arguments": "{}"}}
+
+    def decide(messages):
+        if len(messages) == 2:
+            calls = [first_read, sibling]
+        else:
+            read, skipped = messages[-2:]
+            assert read["tool_call_id"] == "invalid" and "song_id" in read["content"]
+            assert skipped["tool_call_id"] == "sibling-write" and "Not executed" in skipped["content"]
+            calls = [followup]
+        return {"role": "assistant", "tool_calls": calls}, {}
+
+    worker["model_call"] = decide
+    result = execute_claimed_run(**worker)
+    assert result["stop_reason"] == reason
+    assert result["stats"]["model_calls"] == result["stats"]["tool_calls"] == 2
+    assert result["stats"]["read_input_errors"] == (1 if corrected else 2)
+    assert [c.kwargs["call"]["id"] for c in worker["dispatch"].call_args_list] == ["invalid", "corrected"]
+    assert worker["world"].post.call_count == int(corrected)
+
+
 def test_clock_expires_during_model(worker):
     worker["clock"] = lambda: 75 if worker["model_call"].call_count else 0
     result = execute_claimed_run(**worker)

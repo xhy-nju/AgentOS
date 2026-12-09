@@ -20,6 +20,46 @@ EXTENDED = "2026-12-07-m4-delivery-extended"
 PILOT = "2026-12-07-m4-integrated-pilot"
 
 
+def test_dev_optimization_archive_contains_complete_pairs_and_verifiable_costs():
+    with (RESULTS / "2026-12-09-b2-dev/runs.csv").open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    labels = {"before", "after", "before-fast", "after-fast", "compact-fast", "b0-fast", "final-fast"}
+    expected = {(label, task) for label in labels for task in benchmark_catalog()["dev"]}
+    assert {(r["revision"], r["task_id"]) for r in rows} == expected
+    assert len({r["run_id"] for r in rows}) == len(rows) == len(expected)
+    for r in rows:
+        prompt, completion, hit = (int(r[k]) for k in ("prompt_tokens", "completion_tokens", "cache_hit_tokens"))
+        assert 0 <= hit <= prompt
+        upper = Decimal(2 * prompt + 8 * completion) / 1_000_000
+        assert Decimal(r["upper_cost_cny"]) == upper
+        assert Decimal(r["cache_adjusted_peak_cny"]) == upper - Decimal("1.96") * hit / 1_000_000
+        assert (r["success"] == "True") == (int(r["passed"]) == int(r["total"]))
+
+
+def test_frozen_suite_matches_all_official_tasks_and_the_cost_ledger():
+    folder = RESULTS / "2026-12-09-b2-pass"
+    config = json.loads((folder / "frozen-config.json").read_text(encoding="utf-8"))
+    summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    with (folder / "test-normal-runs.csv").open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [r["task_id"] for r in rows] == config["task_ids"]
+    assert len(rows) == len({r["run_id"] for r in rows}) == len(set(config["task_ids"])) == 168
+    scenarios = {}
+    for row in rows:
+        passed = row["success"] == "True"
+        assert row["success"] in {"True", "False"} and int(row["total"]) > 0
+        assert passed == (int(row["passed"]) == int(row["total"]))
+        assert int(row["model_calls"]) <= config["max_steps"] and int(row["tool_calls"]) <= config["max_tools"]
+        scenarios.setdefault(row["task_id"].rsplit("_", 1)[0], []).append(passed)
+    assert len(scenarios) == 56 and all(len(group) == 3 for group in scenarios.values())
+    assert sum(all(group) for group in scenarios.values()) == summary["frozen"]["scenarios"]
+    assert sum(r["success"] == "True" for r in rows) == summary["frozen"]["passed"]
+    fee = sum(Decimal(r["cost_cny"]) for r in rows)
+    assert fee == Decimal(summary["frozen"]["peak_cache_aware"])
+    assert fee + Decimal(summary["settlement"]["dev"]) == Decimal(summary["settlement"]["total"])
+    assert Decimal(summary["settlement"]["total"]) <= Decimal(config["budget_cny"])
+
+
 @pytest.mark.parametrize("folder,successes", [
     (EXTENDED, [5, 3, 6]), (PILOT + "/deepseek", [1, 2, 2]), (PILOT + "/fixture", [1, 1, 1]),
 ])
@@ -93,6 +133,52 @@ def test_extended_observation_limits_simulated_accounts():
     world.post = Mock(return_value=json.dumps([{"account_name": name} for name in ("spotify", "gmail")]))
     args = json.dumps({"app": "supervisor", "api": "show_account_passwords", "params": {}})
     assert world.tool("call_api", args) == [{"account_name": "spotify"}]
+
+
+def test_read_argument_feedback_only_before_dispatch_on_authorized_get(tmp_path):
+    url, task = "http://localhost:8901", "692c77d_1"
+    grant = dict(profile="local-benchmark", split="train", world_url=url, apis=benchmark_apis(task, "train", url))
+    dispatch, _ = build_task_tools(tmp_path / "db", run_id="r", task_id=task, tool_grants={task: grant})
+    world = AppWorldSession(Mock(base_url=httpx.URL(url)), task)
+    param = [{"name": "song_id", "required": True}]
+    world.docs = {"spotify": {"show_song": {"method": "GET", "parameters": param},
+                              "login": {"method": "POST", "parameters": param}}}
+    world.post = Mock(return_value="Execution failed: server-side error")
+
+    def ask(api, params):
+        args = json.dumps({"app": "spotify", "api": api, "params": params})
+        return dispatch(world=world, run_id="r", previous_wait="", call={
+            "id": "c", "function": {"name": "call_api", "arguments": args}})
+
+    for invalid in ({}, [], {"song_id": 3, "other": "private-value"}):
+        reply = ask("show_song", invalid)
+        assert reply.kind == "invalid_read_params" and reply.attempted
+        assert "song_id" in reply.content and "private-value" not in reply.content
+    assert ask("delete_account", {}).kind == "denied"
+    assert ask("login", {}).kind == "failed"
+    world.post.assert_not_called()
+    assert ask("show_song", {"song_id": 3}).kind == "failed"
+    assert world.post.call_count == 1
+
+
+def test_compact_read_table_preserves_values_and_refuses_partial_or_untyped_tables():
+    from agentos.baseline import compact_read_table
+
+    spec = {"method": "GET", "response_schemas": {"success": "```json\n- song_id: 1\n```"}}
+    world = SimpleNamespace(docs={"music": {"library": spec}})
+    fn = {"name": "call_api", "arguments": json.dumps({"app": "music", "api": "library"})}
+    rows = [{"present_even_if_null": None, "artists_on_song": [{"name": "河"}], "song_identifier": i}
+            for i in range(12)]
+    rows[1] = dict(reversed(list(rows[1].items())))
+    table = json.loads(compact_read_table(world, fn, json.dumps(rows)))
+    assert [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]] == rows
+    assert compact_read_table(world, fn, json.dumps([*rows, {"different": 1}])) is None
+    assert compact_read_table(world, fn, json.dumps([{"k": "x" * 5000}] * 3)) is None
+    assert compact_read_table(world, fn, "a user's plain text") is None
+    spec["method"] = "POST"
+    assert compact_read_table(world, fn, json.dumps(rows)) is None
+    spec.update(method="GET", response_schemas={"success": "string"})
+    assert compact_read_table(world, fn, json.dumps(rows)) is None
 
 
 @pytest.mark.parametrize("estimate,scored,reason", [

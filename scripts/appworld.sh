@@ -25,11 +25,11 @@ PY
         "$env_dir/bin/appworld" download data
       fi
     fi
-    cp data/datasets/{train,dev}.txt "$project/.appworld/data/datasets/"
+    cp data/datasets/{train,dev,test_normal}.txt "$project/.appworld/data/datasets/"
     ;;
   serve)
     cd "$world_dir"
-    exec "$env_dir/bin/python" -m uvicorn agentos_appworld:app --app-dir "$project/scripts" --host 127.0.0.1 --port 8901 --no-access-log
+    exec "$env_dir/bin/python" -m uvicorn agentos_appworld:app --app-dir "$project/scripts" --host 127.0.0.1 --port "${2:-8901}" --no-access-log
     ;;
   verify)
     cd "$world_dir"
