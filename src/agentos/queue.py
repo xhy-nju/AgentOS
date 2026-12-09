@@ -26,7 +26,7 @@ class Claim:
 
 def wake_approved(db, run_id):
     """Called in the transaction that records approval or publishes the pause."""
-    row = db.execute("""SELECT result FROM queue_runs WHERE run_id=? AND executor IN ('note-replay','online')
+    row = db.execute("""SELECT result FROM queue_runs WHERE run_id=? AND executor IN ('note-replay','online','local-files')
                         AND status='paused' AND stop_reason='needs_approval'
                         AND cancel_requested_at IS NULL""", (run_id,)).fetchone()
     if not row:
@@ -115,6 +115,10 @@ class TaskQueue:
             if task_id != TASK or not root or not world_url:
                 raise ValueError(f"笔记回放需要任务 {TASK}、AppWorld 地址及本地目录")
             root = str(Path(root).resolve())
+        elif executor == "local-files":
+            if not root or not Path(root).is_dir():
+                raise ValueError("请选择存在的工作目录")
+            root = str(Path(root).resolve())
         elif executor != "simulate":
             raise ValueError("未知执行器")
         run_id = uuid4().hex
@@ -151,6 +155,13 @@ class TaskQueue:
         record["queue_wait_seconds"] = record.pop("wait_seconds")
         record.pop("managed")
         return record
+
+    def workspace_runs(self, root):
+        with closing(self._connect()) as db:
+            return [dict(row) for row in db.execute("""
+                SELECT run_id, task_id, status, stop_reason, queued_at FROM queue_runs
+                WHERE executor='local-files' AND root=? ORDER BY sequence DESC
+            """, (str(Path(root).resolve()),))]
 
     def cancel(self, run_id: str) -> dict | None:
         now = time()

@@ -10,6 +10,12 @@ B2 笔记本模式在官方 `test_normal` 上一次通过 95/168 题（56.55%）
 
 本组增量重点是把这些机制落实到日常事务中，并通过 B0、启用底座能力的 B1 和增加自研管理机制的 B2 进行对照。恢复实验将覆盖写操作已生效但响应丢失的情况，核对外部状态后决定继续、重试或暂停。具体改进效果由实验评价。LangGraph 的相关复用能力见[持久化](https://docs.langchain.com/oss/python/langgraph/persistence)和[暂停恢复](https://docs.langchain.com/oss/python/langgraph/interrupts)说明。
 
+## Windows 桌面演示
+
+在项目根目录双击 [AgentOS-Desktop.cmd](AgentOS-Desktop.cmd)。首次启动会复制一份可修改的演示目录。可以直接用中文查询或更新笔记，按负责人筛选 CSV，也可以把多份会议纪要整理成带出处的 Markdown 清单。窗口使用同一套 B2 队列、审批和检查点，模型沿用项目的 `.env` 配置。
+
+首次安装、现场演示指令、预期磁盘结果及 API 费用范围见 [Windows 桌面演示指南](docs/Windows桌面演示.md)。
+
 ## 在本地运行
 
 开发环境使用 Python 3.12 和 uv。在仓库根目录执行以下命令。首次同步需要联网下载锁文件指定的依赖，之后的示例在本地运行。

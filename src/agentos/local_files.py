@@ -1,0 +1,357 @@
+"""Workspace-scoped file tools used by the desktop B2 worker."""
+import csv
+import difflib
+import hashlib
+import io
+import json
+import os
+import stat
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path, PureWindowsPath
+import tempfile
+from urllib.parse import quote
+
+from .runtime import ToolReply
+from .tool_gate import connect, encode
+
+TYPES = {".md", ".txt", ".csv"}
+MAX_BYTES = 256 * 1024
+SKIP = {"node_modules", "__pycache__", "venv"}
+MAX_LINES = 500
+
+
+def checksum(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def is_link(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def safe_path(root, name, extensions=TYPES):
+    if not isinstance(name, str) or not name or "\\" in name:
+        raise ValueError("请输入工作目录内的相对路径，子目录用 / 分隔")
+    parts = name.split("/")
+    if any(p.startswith(".") or p.endswith((" ", ".")) or not p or PureWindowsPath(p).is_reserved()
+           or any(c in '<>:"|?*' or ord(c) < 32 for c in p) for p in parts):
+        raise ValueError("此路径不在可操作的工作文件范围内")
+    path = root
+    for part in parts:
+        path = path / part
+        if is_link(path):
+            raise ValueError("工作目录中的链接不可用作工具路径")
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root) or resolved.suffix.lower() not in extensions:
+        raise ValueError("请选择工作目录内的 Markdown、文本或 CSV 文件")
+    return resolved
+
+
+def files_in(root):
+    names = []
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP
+                         and not is_link(Path(directory) / d))
+        for file in sorted(files):
+            if file.startswith(".") or Path(file).suffix.lower() not in TYPES:
+                continue
+            name = (Path(directory) / file).relative_to(root).as_posix()
+            try:
+                safe_path(root, name)
+            except ValueError:
+                continue
+            names.append(name)
+            if len(names) >= 200:
+                return names
+    return names
+
+
+def read_data(path):
+    with path.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("单个文件超过 256 KiB")
+    try:
+        return data, data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("请将文件另存为 UTF-8 或 UTF-8 BOM") from exc
+
+
+def csv_data(text):
+    records = csv.DictReader(io.StringIO(text, newline=""))
+    columns = records.fieldnames
+    if not columns or any(not c for c in columns) or len(set(columns)) != len(columns):
+        raise ValueError("CSV 需要非空且不重复的列名")
+    rows = list(records)
+    if any(None in row or None in row.values() for row in rows):
+        raise ValueError("CSV 数据行与表头列数不一致")
+    return columns, rows
+
+
+def sort_value(value):
+    value = value.strip()
+    try:
+        return 0, datetime.fromisoformat(value).isoformat()
+    except ValueError:
+        for fmt in ("%Y/%m/%d", "%Y-%m-%d", "%Y年%m月%d日"):
+            try:
+                return 0, datetime.strptime(value, fmt).isoformat()
+            except ValueError:
+                pass
+    return 1, value.casefold()
+
+
+def initialize(path):
+    with closing(connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS local_reads (
+                run_id TEXT, path TEXT, digest TEXT NOT NULL, PRIMARY KEY(run_id,path));
+            CREATE TABLE IF NOT EXISTS local_results (
+                run_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS local_events (
+                id INTEGER PRIMARY KEY, run_id TEXT, action TEXT, detail TEXT,
+                at TEXT DEFAULT (strftime('%H:%M:%S','now','localtime')));
+            CREATE INDEX IF NOT EXISTS local_events_run ON local_events(run_id,id);
+            CREATE TABLE IF NOT EXISTS local_snapshots (
+                id TEXT PRIMARY KEY, run_id TEXT NOT NULL, root TEXT NOT NULL);
+        """)
+
+
+def put_result(db, run_id, payload):
+    db.execute("INSERT OR REPLACE INTO local_results VALUES (?,?)", (run_id, encode(payload)))
+
+
+class LocalWorld:
+    docs = {}
+
+    def __init__(self, db, claim):
+        self.db = db
+        self.root = Path(claim.root).resolve()
+        self.run_id = claim.run_id
+        self.task_id = claim.task_id
+
+    def event(self, action, detail):
+        with closing(connect(self.db)) as db:
+            db.execute("INSERT INTO local_events(run_id,action,detail) VALUES (?,?,?)",
+                       (self.run_id, action, detail))
+
+    def post(self, endpoint, **fields):
+        # Checkpoint the workspace binding. Restoring must never roll back a user's files.
+        with closing(connect(self.db)) as db:
+            if endpoint == "/task_completed":
+                return bool(db.execute("SELECT 1 FROM local_results WHERE run_id=?", (self.run_id,)).fetchone())
+            state = fields["state_id"]
+            if endpoint == "/save_state":
+                db.execute("INSERT INTO local_snapshots VALUES (?,?,?)", (state, self.run_id, str(self.root)))
+            elif endpoint == "/agentos/load_snapshot":
+                if fields["run_id"] != self.run_id or not db.execute(
+                    "SELECT 1 FROM local_snapshots WHERE id=? AND run_id=? AND root=?",
+                    (state, self.run_id, str(self.root))).fetchone():
+                    raise ValueError("恢复记录与当前工作目录不匹配")
+            else:
+                raise ValueError("未知的本地环境请求")
+            return state
+
+    def read(self, name):
+        path = safe_path(self.root, name)
+        data, text = read_data(path)
+        with closing(connect(self.db)) as db:
+            db.execute("INSERT OR REPLACE INTO local_reads VALUES (?,?,?)", (self.run_id, name, checksum(data)))
+        if path.suffix.lower() == ".csv":
+            columns, rows = csv_data(text)
+            return {"columns": columns, "count": len(rows), "sample": rows[:12],
+                    "values": {k: list(dict.fromkeys(row[k] for row in rows))[:24] for k in columns}}
+        lines = text.splitlines()
+        if len(lines) > MAX_LINES or len(text) > 22000:
+            raise ValueError("笔记超过演示工具的读取范围（500 行、22000 字符）")
+        return {"path": name, "lines": [{"line": i, "text": line} for i, line in enumerate(lines, 1)]}
+
+    def observed(self, name, extensions):
+        data, text = read_data(safe_path(self.root, name, extensions))
+        digest = checksum(data)
+        with closing(connect(self.db)) as db:
+            row = db.execute("SELECT digest FROM local_reads WHERE run_id=? AND path=?", (self.run_id, name)).fetchone()
+        if not row or row[0] != digest:
+            raise ValueError(f"请先读取当前版本的 {name}，文件可能已变更")
+        return data, text, digest
+
+    def table(self, args):
+        name = args["path"]
+        _, text, _ = self.observed(name, {".csv"})
+        columns, rows = csv_data(text)
+        filters, order = args["filters"], args["sort_by"]
+        if not isinstance(filters, list) or (order and order not in columns):
+            raise ValueError("筛选或排序列不在 CSV 表头中")
+        for term in filters:
+            col, values = term["column"], term["values"]
+            if col not in columns or not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise ValueError("请使用 CSV 原列名和筛选值")
+            accepted = {v.strip().casefold() for v in values}
+            rows = [r for r in rows if r[col].strip().casefold() in accepted]
+        if order:
+            rows.sort(key=lambda r: sort_value(r[order]), reverse=bool(args.get("descending", False)))
+        result = {"kind": "table", "path": name, "columns": columns, "count": len(rows),
+                  "rows": rows[:100], "filters": filters, "sort_by": order, "descending": bool(args.get("descending"))}
+        with closing(connect(self.db)) as db:
+            put_result(db, self.run_id, result)
+        return f"找到 {len(rows)} 行"
+
+    def note_lines(self, args):
+        name, selected = args["path"], args["lines"]
+        _, text, _ = self.observed(name, {".md", ".txt"})
+        lines = text.splitlines()
+        if not isinstance(selected, list) or any(type(n) is not int or not 1 <= n <= len(lines) for n in selected):
+            raise ValueError("请使用已读笔记中的实际行号")
+        selected = sorted(set(selected))
+        result = {"kind": "excerpt", "path": name, "count": len(selected),
+                  "preview": "\n".join(f"第 {n} 行　{lines[n-1]}" for n in selected)}
+        with closing(connect(self.db)) as db:
+            put_result(db, self.run_id, result)
+        return f"找到 {len(selected)} 行"
+
+    def proposal(self, action, args):
+        name = args["path"]
+        path = safe_path(self.root, name, {".md", ".txt"} if action == "edit_note" else {".md"})
+        sources = {}
+        if action == "edit_note":
+            data, before, original = self.observed(name, {".md", ".txt"})
+            old, new = args["old_line"], args["new_line"]
+            lines = before.splitlines(keepends=True)
+            matches = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == old]
+            if (len(matches) != 1 or not isinstance(new, str) or len(new.splitlines()) != 1
+                    or "\n" in new or "\r" in new or old == new):
+                raise ValueError("需要唯一匹配的原行和一行修改后的不同内容")
+            i = matches[0]
+            lines[i] = new + lines[i][len(old):]
+            after = "".join(lines)
+            bom = data.startswith(b"\xef\xbb\xbf")
+        else:
+            if path.exists():
+                raise ValueError("清单文件已存在，请选择新的 Markdown 文件名")
+            if not path.parent.is_dir():
+                raise ValueError("输出目录不存在")
+            before, original, bom = "", None, False
+            refs, title = args["items"], args["title"].strip()
+            if not title or len(title.splitlines()) != 1 or not isinstance(refs, list) or not refs:
+                raise ValueError("清单需要标题及来自纪要的具体行")
+            lines = ["# " + title, ""]
+            seen = set()
+            for ref in refs:
+                source, line = ref["source"], ref["line"]
+                if (source, line) in seen:
+                    continue
+                seen.add((source, line))
+                _, body, sources[source] = self.observed(source, {".md", ".txt"})
+                contents = body.splitlines()
+                if type(line) is not int or not 1 <= line <= len(contents):
+                    raise ValueError(f"{source} 中没有该来源行")
+                quote_text = contents[line-1].strip().removeprefix("- ").removeprefix("[ ] ").strip()
+                if not quote_text or quote_text.startswith("#"):
+                    raise ValueError("请引用行动项正文，不能只引用标题")
+                relative = Path(os.path.relpath(self.root / source, path.parent)).as_posix()
+                lines.append(f"- [ ] {quote_text}  （来源：[{source} 第 {line} 行]({quote(relative)}#L{line})）")
+            after = "\n".join(lines) + "\n"
+        if len(after.encode("utf-8")) > MAX_BYTES:
+            raise ValueError("输出超过单个文件大小限制")
+        return dict(path=name, before=before, after=after, original=original, bom=bom, sources=sources,
+                    diff="\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(),
+                                                        fromfile=name, tofile=name, lineterm="")))
+
+    def write(self, action, args, op_id, previous_wait):
+        with closing(connect(self.db)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM tool_operations WHERE run_id=? AND op_id=?",
+                             (self.run_id, op_id)).fetchone()
+            if row is None:
+                if previous_wait:
+                    raise ValueError("缺少原写入计划")
+                plan = self.proposal(action, args)
+                request = dict(action=action, args=args, root=str(self.root), **plan)
+                digest = checksum(encode([self.run_id, op_id, request]).encode())
+                db.execute("INSERT INTO tool_operations(run_id,op_id,digest,request,state) VALUES (?,?,?,?,'pending')",
+                           (self.run_id, op_id, digest, encode(request)))
+                db.commit()
+                return ToolReply("needs_approval", encode({"path": plan["path"], "digest": digest}), False)
+            request = json.loads(row["request"])
+            if (request["args"] != args or request["action"] != action or request["root"] != str(self.root)
+                    or row["digest"] != checksum(encode([self.run_id, op_id, request]).encode())):
+                raise ValueError("待写内容与原审批不一致")
+            if row["state"] == "done":
+                return ToolReply("ok", "原写入已完成", False)
+            if row["state"] != "approved" or previous_wait != "needs_approval":
+                return ToolReply("needs_review", "缺少有效审批，或上次写入结果待核对", False)
+            path = safe_path(self.root, request["path"], {".md", ".txt"})
+            current = checksum(read_data(path)[0]) if path.exists() else None
+            if current != request["original"]:
+                raise ValueError("目标文件在审批前后已变化，已停止写入")
+            for source, digest in request["sources"].items():
+                if checksum(read_data(safe_path(self.root, source))[0]) != digest:
+                    raise ValueError(f"来源文件已变化：{source}")
+            db.execute("UPDATE tool_operations SET state='in_flight' WHERE run_id=? AND op_id=?", (self.run_id, op_id))
+            db.commit()
+            new = request["after"].encode("utf-8-sig" if request["bom"] else "utf-8")
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, prefix=".agentos-") as stream:
+                    temp = Path(stream.name)
+                    stream.write(new)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if request["original"] is None:
+                    if os.name == "nt":
+                        os.rename(temp, path)  # Windows refuses to replace an existing destination.
+                    else:
+                        os.link(temp, path)
+                else:
+                    if checksum(read_data(path)[0]) != request["original"]:
+                        raise ValueError("写入前目标文件已变化，已停止替换")
+                    os.replace(temp, path)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+            try:
+                verified = read_data(path)[0] == new
+            except (OSError, ValueError):
+                verified = False
+            if not verified:
+                return ToolReply("needs_review", "写入结果无法核实，请打开原文件检查", True)
+            result = {"kind": "file", "path": request["path"], "preview": request["after"],
+                      "diff": request["diff"], "sha256": checksum(new)}
+            db.execute("BEGIN IMMEDIATE")
+            put_result(db, self.run_id, result)
+            db.execute("UPDATE tool_operations SET state='done',result=? WHERE run_id=? AND op_id=?",
+                       (encode({"sha256": checksum(new)}), self.run_id, op_id))
+            db.commit()
+        return ToolReply("ok", "已写入并重新读取核对", True)
+
+    def dispatch(self, *, run_id, operation_id, call, previous_wait):
+        if run_id != self.run_id:
+            return ToolReply("denied", "运行 ID 不匹配", False)
+        action = call["function"]["name"]
+        try:
+            args = json.loads(call["function"]["arguments"])
+            if not isinstance(args, dict):
+                raise ValueError("工具参数必须为对象")
+            self.event(action, str(args.get("path", "")))
+            if action == "list_files":
+                value = files_in(self.root)
+            elif action == "read_file":
+                value = self.read(args["path"])
+            elif action == "filter_csv":
+                value = self.table(args)
+            elif action == "show_note_lines":
+                value = self.note_lines(args)
+            elif action in ("edit_note", "write_summary"):
+                return self.write(action, args, operation_id, previous_wait)
+            elif action == "explain_failure":
+                return ToolReply("failed", str(args["reason"])[:1000], False)
+            else:
+                return ToolReply("denied", "工具未获授权", False)
+            return ToolReply("ok", encode(value), True)
+        except (ValueError, KeyError, TypeError, OSError, csv.Error) as exc:
+            self.event(action, str(exc))
+            return ToolReply("failed", f"{action}：{exc}", True)

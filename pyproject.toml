@@ -19,6 +19,9 @@ dependencies = [
 [project.scripts]
 agentos = "agentos.cli:main"
 
+[project.gui-scripts]
+agentos-desktop = "agentos.desktop:main"
+
 [dependency-groups]
 dev = ["pytest>=8,<10"]
 
@@ -26,7 +29,7 @@ dev = ["pytest>=8,<10"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-agentos = ["benchmark_catalog.json", "evaluation_catalog.json"]
+agentos = ["benchmark_catalog.json", "evaluation_catalog.json", "desktop_sample/*.md", "desktop_sample/*.csv", "desktop_sample/*/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

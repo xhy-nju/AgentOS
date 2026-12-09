@@ -122,6 +122,7 @@ def execute_claimed_run(
     model_call: Callable, dispatch: Callable[..., ToolReply], is_cancelled: Callable[[str], bool],
     checkpoint_id: str | None = None, reserve_tokens: Callable[[list], int] | None = None,
     clock: Callable[[], float] = time.monotonic, notebook=None,
+    system_prompt: str | None = None, completion_tools=("call_api",),
 ) -> dict:
     """Use the same run ID, DB and total limits for every segment of a run.
 
@@ -253,7 +254,7 @@ def execute_claimed_run(
             return {"reason": "tool_error", "stats": stats, "detail": "Unknown gateway decision"}
         observation = {"role": "tool", "tool_call_id": call["id"], "content": reply.content}
         reason = boundary() or cell_reason or {"denied": "denied", "failed": "tool_error"}.get(reply.kind, "")
-        if not reason and call["function"]["name"] == "call_api":
+        if not reason and call["function"]["name"] in completion_tools:
             try:
                 if world.post("/task_completed"):
                     reason = "task_completed"
@@ -285,6 +286,8 @@ def execute_claimed_run(
             stats = dict(model_calls=0, tool_calls=0, prompt_tokens=0, completion_tokens=0,
                          usage_reported_calls=0, unsettled_tokens=0, tool_timeouts=0)
             messages = initial_messages(world, task)
+            if system_prompt is not None:
+                messages[0]["content"] = system_prompt
             if notebook is not None:
                 from .program import PROGRAM_INSTRUCTIONS
                 messages[0]["content"] = PROGRAM_INSTRUCTIONS + "\nAuthorized API index by app:\n" + notebook.index
