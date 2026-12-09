@@ -146,6 +146,10 @@ def b2_worker(db, world, recovery):
     queue = TaskQueue(db)
     dispatch = note_dispatch(db, owner_run_id=world.run_id, environment_id=world.notes.environment_id,
                              note_ids={NOTE_ID}, notes=world.notes)
+
+    def execute(claim, cancelled):
+        return b2_segment(db, world, dispatch, claim.checkpoint_id, cancelled)
+
     if recovery:
         # A hard exit has no acknowledged post-write checkpoint. Recover ownership
         # first, then probe the original world by its durable operation ID.
@@ -163,12 +167,12 @@ def b2_worker(db, world, recovery):
                         in_flight_at_exit=True)
         if result["stop_reason"] != "needs_review":
             raise RuntimeError("Expected a paused runtime after timeout")
-        checked = b2_segment(db, world, dispatch, result["checkpoint_id"], queue.is_cancelled)
-        return dict(stop=checked["stop_reason"], queue_stop=queue.status(world.run_id)["stop_reason"],
-                    probe="runtime_checkpoint", restored=checked["restored"])
-
-    def execute(claim, cancelled):
-        return b2_segment(db, world, dispatch, claim.checkpoint_id, cancelled)
+        queue.reconcile(world.run_id, result["checkpoint_id"])
+        record = queue.run_one(execute, executor="note-replay", max_concurrency=1)
+        checked = record["result"]
+        return dict(stop=checked["stop_reason"], queue_stop=record["stop_reason"], queue_status=record["status"],
+                    probe="queue_checkpoint", restored=checked["restored"],
+                    segments=[s["stop_reason"] for s in record["segments"]])
 
     first = queue.run_one(execute, executor="note-replay", max_concurrency=1)["result"]
     request = json.loads(first["detail"])

@@ -186,7 +186,7 @@ class TaskQueue:
 
     def _recover(self, db, legacy_exited=None):
         recovered = []
-        rows = db.execute("""SELECT run_id, task_id FROM queue_runs WHERE status='running'
+        rows = db.execute("""SELECT run_id, task_id, result FROM queue_runs WHERE status='running'
                              AND (managed=1 OR run_id=?)""", (legacy_exited,)).fetchall()
         for row in rows:
             try:
@@ -197,8 +197,12 @@ class TaskQueue:
                 raise
             with closing(lock):
                 # An interrupted external write may already have taken effect.
-                result = {**dict(row), "status": "paused", "stop_reason": "needs_review",
-                          "detail": "worker_exited"}
+                previous = json.loads(row["result"]) if row["result"] else {}
+                # A reconciliation worker may die between the terminal graph
+                # checkpoint and the queue commit. Keep its original review anchor.
+                anchor = previous if previous.get("stop_reason") == "needs_review" else {}
+                result = {**anchor, "run_id": row["run_id"], "task_id": row["task_id"],
+                          "status": "paused", "stop_reason": "needs_review", "detail": "worker_exited"}
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='tool_operations'").fetchone():
                     result["operations"] = [dict(op) for op in db.execute(
                         "SELECT op_id, state FROM tool_operations WHERE run_id=? ORDER BY op_id", (row["run_id"],))]
@@ -213,6 +217,39 @@ class TaskQueue:
                     AND status='running' AND managed=0""", (legacy_exited,)).fetchone():
                 raise ValueError("该 ID 没有旧版 worker 遗留的 running 记录")
             return self._recover(db, legacy_exited)
+
+    def reconcile(self, run_id: str, checkpoint_id: str) -> dict:
+        """Schedule one checked note recovery, or adopt a previously verified terminal graph."""
+        from .runtime import inspect_review_checkpoint
+
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT task_id, result FROM queue_runs WHERE run_id=? AND status='paused'
+                AND stop_reason='needs_review' AND executor IN ('note-replay','online')
+                AND cancel_requested_at IS NULL""", (run_id,)).fetchone()
+            pause = json.loads(row["result"]) if row else {}
+            if (not row or pause.get("run_id") != run_id or pause.get("task_id") != row["task_id"]
+                    or not checkpoint_id or pause.get("checkpoint_id") != checkpoint_id
+                    or not pause.get("world_state_id") or not pause.get("operation_id")):
+                raise ValueError("任务当前没有匹配的待核查暂停点")
+            has_ops = db.execute("SELECT 1 FROM sqlite_master WHERE name='tool_operations'").fetchone()
+            op = db.execute("""SELECT state, result, request FROM tool_operations
+                WHERE run_id=? AND op_id=? AND observed_difference=1""",
+                (run_id, pause["operation_id"])).fetchone() if has_ops else None
+            request = json.loads(op["request"]) if op else {}
+            if request.get("api") != "simple_note.update_note" or "note_id" not in request:
+                raise ValueError("缺少可供核验的笔记写入记录")
+            verified = op["state"] == "done" and json.loads(op["result"] or "null") == {
+                "verified": True, "note_id": request["note_id"]}
+            if op["state"] != "in_flight" and not verified:
+                raise ValueError("写入记录不支持核验恢复")
+            terminal = inspect_review_checkpoint(self.path, pause, verified=verified)
+            if terminal is None:
+                db.execute("""UPDATE queue_runs SET status='queued', stop_reason=NULL, ready_at=?,
+                    ready_order=(SELECT MAX(ready_order)+1 FROM queue_runs) WHERE run_id=?""", (time(), run_id))
+            else:
+                self._record(db, terminal, from_status="paused")
+        return self.status(run_id)
 
     def claim(self, max_concurrency: int, *, executor="simulate", model_identity=None) -> Claim | None:
         """Hold a raw reservation on this queue instance; run_one also records its outcome."""
@@ -265,13 +302,15 @@ class TaskQueue:
             return Claim(run_id, row["task_id"], checkpoint, row["root"], row["world_url"], config), lock
 
     @staticmethod
-    def _record(db, result):
+    def _record(db, result, *, from_status="running"):
         status, reason, run_id = result["status"], result["stop_reason"], result["run_id"]
         payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
+        updated = db.execute("""UPDATE queue_runs SET status=?, stop_reason=?, result=?, finished_at=?, managed=0
+                      WHERE run_id=? AND status=?""",
+                   (status, reason, payload, None if status == "paused" else time(), run_id, from_status))
+        if updated.rowcount != 1:
+            raise ValueError("队列状态已变化，无法记录执行结果")
         db.execute("INSERT INTO queue_segments(run_id, result) VALUES (?, ?)", (run_id, payload))
-        db.execute("""UPDATE queue_runs SET status=?, stop_reason=?, result=?, finished_at=?, managed=0
-                      WHERE run_id=? AND status='running'""",
-                   (status, reason, payload, None if status == "paused" else time(), run_id))
 
     def _execute(self, claim, execute, executor):
         try:
@@ -299,11 +338,17 @@ class TaskQueue:
             result = self._execute(claim, execute, executor)
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
+                if claim.checkpoint_id and result.get("error_type") and result["stop_reason"] == "needs_review":
+                    previous = json.loads(db.execute("SELECT result FROM queue_runs WHERE run_id=?",
+                                                     (claim.run_id,)).fetchone()[0])
+                    if previous["stop_reason"] == "needs_review":
+                        result = {**previous, **result}
                 self._record(db, result)
-                if result["status"] == "paused" and result["stop_reason"] == "needs_approval":
+                if result["status"] == "paused":
                     db.execute("""UPDATE queue_runs SET status='cancelled', stop_reason='cancelled', finished_at=?
                                   WHERE run_id=? AND cancel_requested_at IS NOT NULL""", (time(), claim.run_id))
-                    wake_approved(db, claim.run_id)
+                    if result["stop_reason"] == "needs_approval":
+                        wake_approved(db, claim.run_id)
                 # Release before the queue commit makes the resumed run claimable.
                 ownership.close()
         return self.status(claim.run_id)
