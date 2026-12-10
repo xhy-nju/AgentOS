@@ -52,12 +52,17 @@ def approve(path, run_id, op_id, digest):
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         has_queue = db.execute("SELECT 1 FROM sqlite_master WHERE name='queue_segments'").fetchone()
-        if has_queue and db.execute("""SELECT 1 FROM queue_runs WHERE run_id=? AND executor IN ('note-replay','online')
+        if has_queue and db.execute("""SELECT 1 FROM queue_runs WHERE run_id=? AND executor IN ('note-replay','online','local-files')
                 AND (cancel_requested_at IS NOT NULL OR stop_reason='needs_review')""", (run_id,)).fetchone():
             return False
-        db.execute("""UPDATE tool_operations SET state='approved'
+        updated = db.execute("""UPDATE tool_operations SET state='approved'
                       WHERE run_id=? AND op_id=? AND digest=? AND state='pending'""",
                    (run_id, op_id, digest))
+        if updated.rowcount and has_queue and db.execute(
+            "SELECT 1 FROM queue_runs WHERE run_id=? AND executor='local-files'", (run_id,)
+        ).fetchone():
+            db.execute("INSERT INTO local_events(run_id,action,detail) VALUES (?,?,?)",
+                       (run_id, "approved", op_id))
         matched = db.execute("""SELECT 1 FROM tool_operations WHERE run_id=? AND op_id=?
                              AND digest=? AND state!='pending'""", (run_id, op_id, digest)).fetchone() is not None
         if matched and has_queue:
