@@ -7,6 +7,8 @@ const S = {
   query: "",
   selected: "",
   files: [],
+  board: [],
+  exampleGroup: "notes",
   collapsedFolders: new Set(),
   file: null,
   reader: null,
@@ -29,6 +31,14 @@ const A = {
   filter_csv: "筛选表格",
   finish_readonly: "交付只读结果",
   write_summary: "生成清单",
+  list_tasks: "查询任务板",
+  update_tasks: "更新待办",
+  organize_files: "分类归档",
+  pack_zip: "打包文件",
+  list_zip: "查看压缩包",
+  extract_zip: "提取压缩包成员",
+  export_calendar: "导出日历",
+  draft_email: "起草邮件",
   error: "执行异常",
   explain_failure: "说明原因",
   approved: "用户确认写入",
@@ -128,6 +138,7 @@ function sidebar() {
   const nav = [
     ["home", "home", "工作台"],
     ["files", "folder", "工作目录"],
+    ["board", "checkBox", "任务板"],
     ["history", "history", "运行历史"],
   ]
     .map(([p, i, t]) =>
@@ -308,6 +319,15 @@ function notePreview(text, excerptOnly = false) {
   return '<div class="lines">' + (items || "没有符合条件的行") + "</div>";
 }
 function approvalCard(p) {
+  if (p.preview !== undefined) {
+    const confirm = act("approve", "check", "确认" + p.title, "primary",
+      'data-op="' + esc(p.op_id) + '" data-digest="' + esc(p.digest) + '"');
+    const hint = p.action === "draft_email" ? "仅保存到工作目录，发送由你决定。" :
+      p.action === "export_calendar" ? "在日历客户端导入后使用提醒。" : "请核对以下变更。";
+    return head("shield", esc(p.title), hint, "wait") +
+      fileBox(esc(p.path), "待确认", '<div class="lines pretext">' + esc(p.preview) + "</div>") +
+      actions(confirm + link("cancel", "取消任务", "neutral"));
+  }
   const create = p.original === null;
   const summary = p.action === "write_summary";
   const numNew = p.after
@@ -378,6 +398,15 @@ function approvalCard(p) {
   );
 }
 function outputCard(out) {
+  if (["tasks", "zip_list", "workspace_action"].includes(out.kind)) {
+    const board = out.kind === "tasks" || out.action === "update_tasks";
+    const button = board ? textButton("board", "checkBox", "打开任务板") :
+      out.folder ? textButton("files", "folder", "查看工作目录") : act("result", "book", "预览文件");
+    const capped = out.kind === "tasks" && out.count > out.items.length;
+    return head(board ? "checkBox" : "folder", esc(out.title), esc(out.path || "任务板"), "ok") +
+      '<div class="lines pretext">' + esc(out.preview || "没有符合条件的记录。") + '</div>' +
+      actions(button, capped ? "对话中显示前 100 项" : "");
+  }
   if (out.kind === "message")
     return '<div class="chat-answer">' + esc(out.text) + "</div>";
   if (out.kind === "search") {
@@ -741,8 +770,9 @@ function terminal(r) {
       detail,
       "目标文件",
       prior?.path || "见执行记录",
-      prior ? "target" : "files",
-      "查看目标文件",
+      prior?.action === "update_tasks" ? "board" :
+        prior && !["organize_files", "extract_zip"].includes(prior.action) ? "target" : "files",
+      "查看目标",
     ];
   else if (reason === "denied")
     data = [

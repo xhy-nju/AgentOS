@@ -14,6 +14,9 @@ from .baseline import model_settings
 from .desktop_conversations import conversation_turns, recent_conversations
 from .desktop_service import DesktopService, prepare_sample
 from .local_files import checksum, files_in, read_data, safe_path
+from .office_files import file_preview
+from .task_board import board_rows, select_tasks
+from .workspace_paths import FILE_TYPES, TEXT_TYPES
 from .tool_gate import connect
 
 
@@ -112,19 +115,28 @@ class DesktopBridge:
 
     def files(self):
         with self._lock:
-            return files_in(self._root)
+            return files_in(self._root, extensions=FILE_TYPES)
+
+    def board(self):
+        with self._lock, closing(connect(self._service.db)) as db:
+            return select_tasks(board_rows(db, self._root), {})
 
     def read(self, name, run_id=None):
         root = Path(self._run(run_id)["root"]) if run_id else self._root
+        if Path(name).suffix.lower() not in TEXT_TYPES:
+            return file_preview(root, name)
         data, text = read_data(safe_path(root, name))
         return {"path": name, "text": text, "sha256": checksum(data), "root": str(root)}
 
     def open_file(self, name, run_id=None):
         root = Path(self._run(run_id)["root"]) if run_id else self._root
-        path = safe_path(root, name)
+        path = safe_path(root, name, FILE_TYPES)
         if not path.is_file():
             raise ValueError("文件已移动或删除")
-        subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "System32" / "notepad.exe"), str(path)])
+        if path.suffix.lower() in TEXT_TYPES:
+            subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "System32" / "notepad.exe"), str(path)])
+        else:
+            subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "explorer.exe"), "/select,", str(path)])
 
     def pick_folder(self):
         import webview
@@ -199,6 +211,7 @@ def launch(data_dir, workspace=None, *, model_call=None):
         bridge.confirm,
         bridge.cancel,
         bridge.files,
+        bridge.board,
         bridge.read,
         bridge.open_file,
         bridge.pick_folder,

@@ -1,6 +1,6 @@
 """Bridge between the Windows workspace and the existing B2 worker."""
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
 import json
 from pathlib import Path
 import shutil
@@ -11,6 +11,8 @@ import httpx
 from .baseline import decide, model_client, model_settings
 from .desktop_conversations import conversation_turns
 from .local_files import WRITE_TYPES, LocalWorld, files_in, initialize
+from .office_files import OFFICE_ACTIONS
+from .workspace_paths import FILE_TYPES
 from .queue import TaskQueue
 from .runtime import Limits, execute_claimed_run
 from .tool_gate import approve, connect
@@ -25,6 +27,10 @@ PROMPT = """你是 AgentOS 本地文件助手。用户消息含本轮指令、�
 只读摘录和筛选通过 finish_readonly(源文件路径) 交付。分组或求和直接用 aggregate_csv(deliver=true) 交付，不要再用明细替换统计结果；若本轮还要把统计写进笔记，则 deliver=false，依据其返回的组别和数值继续写入。
 新建普通笔记、追加明确的文本用 write_note；追加前先 read_file。整理会议纪要为带出处的清单用 write_summary，先读所有相关纪要，再选择具体原文行。优先采用用户指定文件名。
 用户要求写文件时，查询只是中间材料，必须调用对应写入工具提交审批，不要用 finish_readonly 或文字答复代替写入。
+任务板与 CSV 是独立对象。用 list_tasks 查询持久待办（用于下一步时 deliver=false），按当前真实编号更新；update_tasks 一次可批量新增或修改。导入纪要时先读源文件，传 source 和 line，不编造负责人或截止日；相对日期依据本轮 date。
+整理资料可用 organize_files 按类型复制到新目录，pack_zip 将 files 清单打包。路径从本轮文件清单选取。解压先 list_zip(deliver=false) 看成员，再 extract_zip，可按明确清单提取。压缩文档无需读取其正文。
+用 export_calendar 输出 .ics；从任务板导出时先 list_tasks(deliver=false)，引用 task_id。全天用 YYYY-MM-DD；定时用带时区的 ISO 时间，按本轮 local_time 的偏移解释用户本地时间。提醒用提前分钟数。
+用 draft_email 将正文、用户指定的收件人和附件保存为 .eml，可以不填收件人。此工具只生成草稿。每个写操作分别审批并交付；多个写入可在同一对话中分轮继续。
 AgentOS 负责写入审批、执行与显示结果。"""
 STRING = {"type": "string"}
 
@@ -44,6 +50,13 @@ def tool(name, description, schema):
 
 FILTERS = array(obj({"column": STRING, "values": array(STRING)}))
 ORDER = {"sort_by": STRING, "descending": {"type": "boolean"}}
+INT = {"type": "integer"}
+BOOL = {"type": "boolean"}
+TASK_ITEM = obj({"id": INT, "title": STRING, "owner": STRING, "due": STRING,
+                 "status": {"type": "string", "enum": ["待办", "进行中", "已完成"]},
+                 "source": STRING, "line": INT}, [])
+EVENT_ITEM = obj({"task_id": INT, "title": STRING, "start": STRING, "end": STRING,
+                  "remind_minutes": INT}, [])
 
 TOOLS = [
     tool("list_files", "列出工作目录内可读的相对路径", obj({})),
@@ -68,6 +81,22 @@ TOOLS = [
     tool("write_summary", "创建新的 Markdown 清单，每项使用已读取的来源文件和实际行号，必须等待用户审批",
          obj({"path": STRING, "title": STRING, "items": array(obj({"source": STRING, "line": {"type": "integer"}}))})),
     tool("explain_failure", "无法处理任务时，用中文解释原因及需要用户提供什么", obj({"reason": STRING})),
+    tool("list_tasks", "查询本工作区任务板；可选负责人、状态、截至日期(含)。直接交付时 deliver=true；后续写入用 false。",
+         obj({"owner": STRING, "status": STRING, "due_before": STRING, "deliver": BOOL}, ["deliver"])),
+    tool("update_tasks", "审批后批量保存待办。新增传 title，可选 owner/due/source/line；更新传数字 id 和变更字段；due 为日期。",
+         obj({"items": array(TASK_ITEM)})),
+    tool("organize_files", "按文档、图片、表格、演示文稿将文件复制归档至新目录 path，保留原件",
+         obj({"path": STRING, "files": array(STRING)})),
+    tool("pack_zip", "打包 files 中列出的工作区文件，保留相对路径，输出新 .zip",
+         obj({"path": STRING, "files": array(STRING)})),
+    tool("list_zip", "查看 ZIP 文件成员。继续解包时 deliver=false，直接交付清单时 true",
+         obj({"path": STRING, "deliver": BOOL})),
+    tool("extract_zip", "把 ZIP 选定的成员解包到新目录 path。members 为空列表表示全部",
+         obj({"path": STRING, "source": STRING, "members": array(STRING)})),
+    tool("export_calendar", "输出新 .ics。事件传 title 和 start，或用 task_id 沿用待办标题与截止日。可选 end、remind_minutes",
+         obj({"path": STRING, "events": array(EVENT_ITEM)})),
+    tool("draft_email", "输出新 .eml 草稿。to 为纯邮箱地址数组，未指定用 []；attachments 为工作区文件路径列表。不会发送。",
+         obj({"path": STRING, "to": array(STRING), "subject": STRING, "body": STRING, "attachments": array(STRING)})),
 ]
 LIMITS = Limits(max_steps=9, max_tools=20, max_seconds=240)
 
@@ -153,7 +182,9 @@ class DesktopService:
                         reason = f"模型服务 HTTP {status}" if status else f"模型请求失败（{type(exc).__name__}）"
                         world.event("error", reason)
                         raise
-                task = {"instruction": claim.task_id, "date": date.today().isoformat(), "files": files_in(world.root)}
+                task = {"instruction": claim.task_id, "date": date.today().isoformat(),
+                        "local_time": datetime.now().astimezone().isoformat(timespec="seconds"),
+                        "files": files_in(world.root, extensions=FILE_TYPES)}
                 if not claim.checkpoint_id:
                     history = conversation_turns(self.db, claim.run_id, for_model=True)
                     if history:
@@ -162,7 +193,8 @@ class DesktopService:
                     run_id=claim.run_id, db=self.db, world=world, task=task, experiment=claim.run_id,
                     limits=LIMITS, model_call=tracked, dispatch=world.dispatch, is_cancelled=cancelled,
                     checkpoint_id=claim.checkpoint_id, system_prompt=PROMPT,
-                    completion_tools=(*WRITE_TYPES, "finish_readonly", "aggregate_csv", "reply_to_user"))
+                    completion_tools=(*WRITE_TYPES, *OFFICE_ACTIONS, "update_tasks", "list_tasks", "list_zip",
+                                      "finish_readonly", "aggregate_csv", "reply_to_user"))
             if self.model_call:
                 return run(self.model_call)
             with model_client(base, key) as client:
