@@ -84,6 +84,7 @@ class DesktopBridge:
         return {
             "root": str(root),
             "folder": root.name or str(root),
+            "maximized": self._window is not None and str(self._window.native.WindowState) == "Maximized",
             "model": self._model,
             "rows": rows,
             "recent": recent_conversations(rows),
@@ -165,6 +166,7 @@ class DesktopBridge:
                 window.restore()
             else:
                 window.maximize()
+            return str(window.native.WindowState) == "Maximized"
         elif action == "close":
             # Let WebView2 deliver the bridge response before its control is disposed.
             Timer(0.15, window.destroy).start()

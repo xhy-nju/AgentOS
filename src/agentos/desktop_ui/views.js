@@ -7,6 +7,7 @@ const S = {
   query: "",
   selected: "",
   files: [],
+  collapsedFolders: new Set(),
   file: null,
   reader: null,
   candidate: null,
@@ -90,6 +91,9 @@ function caption(r) {
   if (file && r.operation?.action === "edit_note") return "更新" + stem(file);
   return excerpt(r.task_id, 22);
 }
+function maximizeControl(maximized) {
+  return maximized ? ["maximize", "restore", "还原"] : ["maximize", "square", "最大化"];
+}
 function header(crumb) {
   return (
     '<header class="topbar"><div class="crumb pywebview-drag-region">' +
@@ -101,7 +105,7 @@ function header(crumb) {
     '<div class="win">' +
     [
       ["minimize", "minus", "最小化"],
-      ["maximize", "square", "最大化或还原"],
+      maximizeControl(S.data.maximized),
       ["close", "close", "关闭窗口"],
     ]
       .map(

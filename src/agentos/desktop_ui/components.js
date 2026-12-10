@@ -23,6 +23,7 @@ const iconPaths = {
   close: "M5 5l14 14M19 5 5 19",
   minus: "M4 12h16",
   square: "M5 5h14v14H5z",
+  restore: "M8 8V4h12v12h-4 M4 8h12v12H4z",
   list: "M9 6h12 M9 12h12 M9 18h12 M3 6h1 M3 12h1 M3 18h1",
   dots: "M4 12h2m5 0h2m5 0h2",
   link: "m9 15 6-6 M8 16l-1 1a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0 M16 8l1-1a4 4 0 1 1 6 6l-5 5a4 4 0 0 1-6 0",
@@ -67,59 +68,38 @@ const badge = (text, tone = "") =>
 const exampleData = [
   {
     icon: "note",
-    color: "",
-    title: "更新购物清单",
-    desc: "把牛奶标记为已购买，保留其他条目。",
-    type: ".md",
+    title: "更新任务清单",
     prompt: "把购物清单里的牛奶标记为已购买，其他条目保持原样。",
   },
   {
     icon: "table",
-    color: "csv",
     title: "筛选项目待办",
-    desc: "按负责人和完成状态筛选，再按截止日期排序。",
-    type: ".csv",
     prompt: "找出项目待办表中徐航宇还没完成的事项，按截止日期升序排列。",
   },
   {
     icon: "stack",
-    color: "doc",
     title: "汇总会议纪要",
-    desc: "提取下周行动项，为每项保留原文出处。",
-    type: ".md",
     prompt: "把会议纪要里的下周行动整理成下周行动.md，每项注明出处。",
   },
   {
     icon: "search",
-    color: "",
     title: "搜索工作目录",
-    desc: "按关键词找原文，点击出处定位到行。",
-    type: "搜索",
     prompt: "在会议纪要目录的所有文件中搜索“下周行动”，列出匹配行和出处。",
   },
   {
     icon: "table",
-    color: "csv",
     title: "按负责人统计",
-    desc: "按条件分组计数，也可对数值列求和。",
-    type: ".csv",
     prompt: "把项目待办.csv 中未完成的事项按负责人分组，统计每人有几项。",
   },
   {
     icon: "filter",
-    color: "csv",
     title: "导出筛选结果",
-    desc: "将匹配的全部明细另存为新的 CSV。",
-    type: ".csv",
     prompt:
       "从项目待办.csv 中导出所有未完成事项，按截止日期升序，另存为未完成事项.csv。",
   },
   {
     icon: "note",
-    color: "doc",
     title: "创建或追加笔记",
-    desc: "写一份新笔记，后续消息可继续补充。",
-    type: ".md / .txt",
     prompt: "新建一份演示备忘.md，正文为“演示前检查投影和样例文件。”",
   },
 ];
@@ -129,32 +109,18 @@ function mark() {
 }
 
 function home() {
-  const examples = exampleData.map(
-    (e, i) =>
-      '<button class="example" data-example="' +
-      i +
-      '"><span class="tile ' +
-      e.color +
-      '">' +
-      I(e.icon) +
-      "</span><span><b>" +
-      e.title +
-      "</b><small>" +
-      e.desc +
-      '</small></span><span class="fill"></span><span class="filetype">' +
-      e.type +
-      "</span>" +
-      I("corner") +
-      "</button>",
-  );
+  const examples = exampleData.map((example, i) =>
+    `<button class="example-card" data-example="${i}">
+      <span class="example-art" aria-hidden="true" style="background-position:${(i % 2) * 100}% ${Math.floor(i / 2) * 100 / 3}%"></span>
+      <b>${esc(example.title)}</b>
+    </button>`).join("");
   return (
-    '<div class="inner homeInner"><section class="hero"><div class="heroCopy"><h1>今天想处理<br><em>什么任务？</em></h1><p>用一句话，整理工作目录里的笔记、表格和纪要。</p></div><div class="art" aria-hidden="true"><i class="orbit"></i><i class="orbit alt"></i><img src="assets/prism.png" alt=""></div></section>' +
+    '<div class="home-viewport"><div class="inner homeInner"><section class="hero"><div class="heroCopy"><h1>今天想处理<br><em>什么任务？</em></h1><p>用一句话，整理工作目录里的笔记、表格和纪要。</p></div><div class="art" aria-hidden="true"><i class="orbit"></i><i class="orbit alt"></i><img src="assets/prism.png" alt=""></div></section>' +
     composer() +
-    '<section class="starters"><div class="sectionTitle"><h2>从示例开始</h2><small>选择后可修改指令</small></div><div class="examplelist">' +
-    examples.slice(0, 3).join("") +
-    '</div><details class="more-examples"><summary>更多文件与表格操作</summary><div class="examplelist">' +
-    examples.slice(3).join("") +
-    "</div></details></section></div>"
+    '<section class="starters" aria-labelledby="examples-heading"><div class="sectionTitle"><h2 id="examples-heading">从示例开始</h2><div class="carousel-controls">' +
+    '<button data-slide="-1" aria-label="上一个示例" aria-controls="example-track" title="上一个示例">' + I("chev") + '</button>' +
+    '<button data-slide="1" aria-label="下一个示例" aria-controls="example-track" title="下一个示例">' + I("chev") + '</button></div></div>' +
+    '<div id="example-track" class="example-track">' + examples + '</div></section></div></div>'
   );
 }
 

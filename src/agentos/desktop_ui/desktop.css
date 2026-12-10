@@ -9,14 +9,14 @@
   line-height: 1;
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 40px;
+  width: 42px;
+  height: 36px;
   border-radius: 7px;
   color: inherit;
 }
 .win .ico {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 .win button:hover {
   background: #e8eaf5;
@@ -39,9 +39,28 @@
 .brand {
   gap: 8px;
 }
+html {
+  --topbar-height: 68px;
+  scroll-padding-top: var(--topbar-height);
+}
+html,
+.chat-scroll,
+.drawer {
+  scrollbar-width: none;
+}
+html::-webkit-scrollbar,
+.chat-scroll::-webkit-scrollbar,
+.drawer::-webkit-scrollbar {
+  display: none;
+}
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: var(--topbar-height);
   flex: none;
   padding-right: 12px;
+  background: linear-gradient(100deg, #fafbff, #f5f6fd);
 }
 .topbar .crumb {
   min-width: 0;
@@ -237,7 +256,6 @@ main:has(.conversation) {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  scrollbar-gutter: stable both-edges;
   overscroll-behavior-y: contain;
 }
 .transcript {
@@ -316,15 +334,144 @@ main:has(.conversation) {
     padding-inline: 12px 6px;
   }
 }
-.more-examples {
-  margin-top: 10px;
+.filesgrid .filerow {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 14px;
+  padding-inline-start: calc(16px + var(--depth) * 20px);
 }
-.more-examples summary {
-  cursor: pointer;
-  padding: 8px 0;
+.filerow > b {
+  overflow-wrap: anywhere;
+}
+.filerow > .ico:last-child {
+  height: 14px;
+}
+.filerow[aria-expanded="true"] .branch-chevron {
+  transform: rotate(90deg);
+}
+.carousel-controls {
+  display: flex;
+  gap: 6px;
+}
+.carousel-controls button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
   color: var(--deep);
+}
+.carousel-controls button:disabled {
+  cursor: default;
+  opacity: .38;
+}
+[data-slide="-1"] .ico {
+  transform: rotate(180deg);
+}
+.example-track {
+  position: relative;
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 3px 2px 8px;
+  scrollbar-width: none;
+}
+.example-track::-webkit-scrollbar {
+  display: none;
+}
+.example-card {
+  display: block;
+  flex: 0 0 clamp(158px, 30%, 250px);
+  padding: 0;
+  overflow: hidden;
+  text-align: start;
+  border: 1px solid #dcdfee;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 2px 4px #3339650a;
+}
+.example-card:hover {
+  border-color: #acb0cc;
+  filter: none;
+}
+.example-card:focus-visible,
+.carousel-controls button:focus-visible,
+.filerow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.example-art {
+  display: block;
+  aspect-ratio: 2 / 1;
+  background: #eeedf6 url("assets/examples.png") no-repeat;
+  background-size: 200% 400%;
+}
+.example-card b {
+  display: block;
+  padding: 11px 14px 13px;
+  font-size: 14px;
   font-weight: 600;
 }
-.more-examples[open] summary {
-  margin-bottom: 6px;
+
+main.home {
+  overflow-x: clip;
+}
+.homeInner {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(var(--home-window-height, 100vh) - var(--topbar-height));
+}
+/* In a normal window the free space falls below the cards. Maximizing
+   progressively shares that space between the top and bottom. */
+.homeInner::before, .homeInner::after {
+  content: "";
+  flex: 0 0 0px;
+}
+.homeInner::after {
+  flex-grow: 1;
+}
+
+@media (min-width: 1100px) and (min-height: 800px) {
+  .home.maximized .homeInner {
+    width: min(calc(100% - 80px), clamp(896px, 62vw, 1120px));
+    padding-block: 24px clamp(36px, 6vh, 88px);
+  }
+  .home.maximized .homeInner::before {
+    flex-grow: 1;
+  }
+  .home.maximized .hero {
+    min-height: clamp(249px, 28vh, 340px);
+  }
+  .home.maximized .hero h1 {
+    font-size: clamp(49px, 3.3vw, 60px);
+  }
+  .home.maximized .art img {
+    width: clamp(215px, 23vh, 272px);
+    height: clamp(215px, 23vh, 272px);
+  }
+  .home.maximized .starters {
+    margin-top: clamp(38px, 5vh, 70px);
+  }
+  .home.maximized .example-card {
+    flex-basis: clamp(220px, 29%, 320px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .home-viewport, .homeInner, .homeInner::before, .homeInner .hero,
+  .homeInner h1, .homeInner .art img, .homeInner .starters, .homeInner .example-card {
+    transition-duration: 300ms;
+    transition-timing-function: cubic-bezier(.22,.68,.22,1);
+  }
+  .home-viewport { transition-property: width; }
+  .homeInner { transition-property: width, min-height, padding-block; }
+  .homeInner::before { transition-property: flex-grow; }
+  .homeInner .hero { transition-property: min-height; }
+  .homeInner h1 { transition-property: font-size; }
+  .homeInner .art img { transition-property: width, height; }
+  .homeInner .starters { transition-property: margin-top; }
+  .homeInner .example-card { transition-property: flex-basis; }
 }

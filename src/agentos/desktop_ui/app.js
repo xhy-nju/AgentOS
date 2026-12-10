@@ -56,40 +56,37 @@ function historyView() {
     "</div></div>"
   );
 }
-function filesView() {
-  const seen = new Set(),
-    tree = [];
-  for (const name of S.files) {
-    const parts = name.split("/");
-    for (let i = 1; i < parts.length; i++) {
-      const d = parts.slice(0, i).join("/");
-      if (!seen.has(d)) {
-        seen.add(d);
-        tree.push(
-          '<div class="filerow sub">' +
-            I("down") +
-            I("folder") +
-            "<b>" +
-            esc(d) +
-            "</b></div>",
-        );
+function fileTree(paths) {
+  const root = new Map();
+  for (const path of paths) {
+    const parts = path.split("/");
+    let children = root;
+    parts.forEach((name, i) => {
+      if (!children.has(name)) {
+        children.set(name, i === parts.length - 1 ? null : new Map());
       }
-    }
-    tree.push(
-      '<button data-select="' +
-        esc(name) +
-        '" class="filerow ' +
-        (S.selected === name ? "on " : "") +
-        (parts.length > 1 ? "sub" : "") +
-        '">' +
-        I(name.endsWith(".csv") ? "table" : "note") +
-        "<b>" +
-        esc(basename(name)) +
-        '</b><i class="fill"></i>' +
-        I("chev") +
-        "</button>",
-    );
+      children = children.get(name);
+    });
   }
+  function rows(children, parent, depth) {
+    return Array.from(children, ([name, nested]) => {
+      const path = parent + name;
+      const id = esc(path);
+      const attrs = `class="filerow${!nested && S.selected === path ? " on" : ""}" style="--depth:${depth}"`;
+      const label = `<b>${esc(name)}</b>`;
+      if (nested) {
+        const open = !S.collapsedFolders.has(path);
+        const branchId = encodeURIComponent(path);
+        return `<button ${attrs} id="folder-${branchId}" data-folder="${id}" aria-expanded="${open}" aria-controls="children-${branchId}">
+          ${I("folder")}${label}${I("chev", "branch-chevron")}</button>
+          <div id="children-${branchId}"${open ? "" : " hidden"}>${rows(nested, path + "/", depth + 1)}</div>`;
+      }
+      return `<button ${attrs} data-select="${id}">${I(/\.csv$/i.test(name) ? "table" : "note")}${label}${I("chev")}</button>`;
+    }).join("");
+  }
+  return rows(root, "", 0);
+}
+function filesView() {
   return (
     '<div class="inner page">' +
     pageHead("工作目录", "查看当前任务可以使用的笔记、表格与会议记录。") +
@@ -106,7 +103,7 @@ function filesView() {
     "文件<small>" +
     S.files.length +
     " 个文件</small></div>" +
-    (tree.join("") || '<p class="pad dim">此目录内没有可读取的文件。</p>') +
+    (fileTree(S.files) || '<p class="pad dim">此目录内没有可读取的文件。</p>') +
     '</div><div class="preview"><div class="kicker">' +
     I("book") +
     "原文预览</div><h3>" +
@@ -203,6 +200,89 @@ function layer() {
     "</section></div>"
   );
 }
+function updateCarouselControls(track) {
+  const controls = track.closest(".starters");
+  controls.querySelector('[data-slide="-1"]').disabled = track.scrollLeft <= 1;
+  controls.querySelector('[data-slide="1"]').disabled =
+    track.scrollLeft >= track.scrollWidth - track.clientWidth - 1;
+}
+const carouselSize = new ResizeObserver(() => {
+  const track = document.getElementById("example-track");
+  if (track) updateCarouselControls(track);
+});
+function setupCarousel() {
+  const track = document.getElementById("example-track");
+  carouselSize.observe(track);
+  carouselSize.observe(track.firstElementChild);
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  let frame = 0, position = 0, target = 0, lastTime = 0;
+  function stop() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+  }
+  function advance(now) {
+    frame = 0;
+    if (!track.isConnected) return;
+    // Keep fractional progress between frames, including on high-refresh displays.
+    const elapsed = Math.max(0, now - lastTime);
+    lastTime = now;
+    target = Math.min(target, track.scrollWidth - track.clientWidth);
+    position += (target - position) * (1 - Math.exp(-elapsed / 65));
+    if (reducedMotion.matches || Math.abs(target - position) < 0.5) position = target;
+    track.scrollLeft = position;
+    if (position !== target) frame = requestAnimationFrame(advance);
+  }
+  function moveBy(delta) {
+    const current = track.scrollLeft;
+    const limit = track.scrollWidth - track.clientWidth;
+    if ((delta < 0 && current <= 0.5) || (delta > 0 && current >= limit - 0.5)) {
+      stop();
+      return false;
+    }
+    // Consecutive ticks share a destination. A reversal starts at the visible position.
+    if (!frame || (target - position) * delta < 0) position = target = current;
+    target = Math.max(0, Math.min(limit, target + delta));
+    if (reducedMotion.matches) {
+      stop();
+      track.scrollLeft = target;
+    } else if (!frame) {
+      lastTime = performance.now();
+      frame = requestAnimationFrame(advance);
+    }
+    return true;
+  }
+  updateCarouselControls(track);
+  track.addEventListener("scroll", () => updateCarouselControls(track), { passive: true });
+  track.addEventListener("wheel", (event) => {
+    if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) {
+      stop();
+      return;
+    }
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? track.clientWidth : 1;
+    if (moveBy(event.deltaY * unit)) event.preventDefault();
+  }, { passive: false });
+  track.addEventListener("pointerdown", stop);
+  track.addEventListener("keydown", stop);
+  for (const button of track.closest(".starters").querySelectorAll("[data-slide]")) {
+    button.addEventListener("click", () => {
+      const cards = track.children;
+      moveBy(Number(button.dataset.slide) * (cards[1].offsetLeft - cards[0].offsetLeft));
+    });
+  }
+}
+function fitHomeViewport() {
+  const panel = document.querySelector(".home-viewport");
+  if (panel) {
+    panel.style.width = panel.parentElement.clientWidth + "px";
+    panel.style.setProperty("--home-window-height", innerHeight + "px");
+  }
+}
+let resizeTimer;
+window.addEventListener("resize", () => {
+  fitHomeViewport();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(poll, 50);
+});
 function render(alignRun = null) {
   if (!S.data) return;
   const active = document.activeElement,
@@ -212,7 +292,8 @@ function render(alignRun = null) {
   const top = window.scrollY,
     drawerScroll = document.querySelector(".drawer")?.scrollTop;
   const recentTop = document.querySelector(".recent-scroll")?.scrollTop || 0;
-  const expandedExamples = document.querySelector(".more-examples")?.open;
+  const starters = document.querySelector(".starters");
+  const exampleOffset = starters?.querySelector(".example-track").scrollLeft || 0;
   const oldChat = document.querySelector(".chat-scroll");
   const chatTop = oldChat?.scrollTop || 0;
   const following =
@@ -230,7 +311,7 @@ function render(alignRun = null) {
     '<div class="shell">' +
     sidebar() +
     '<main class="' +
-    (isHome ? "home" : "") +
+    (isHome ? (S.data.maximized ? "home maximized" : "home") : "") +
     '">' +
     header(
       {
@@ -243,8 +324,16 @@ function render(alignRun = null) {
     page +
     "</main></div>" +
     layer();
-  if (isHome && expandedExamples)
-    document.querySelector(".more-examples").open = true;
+  if (isHome) {
+    fitHomeViewport();
+    // A background task update can redraw the shell while the user is scrolling.
+    if (starters) {
+      document.querySelector(".starters").replaceWith(starters);
+      const track = starters.querySelector(".example-track");
+      track.scrollLeft = exampleOffset;
+      updateCarouselControls(track);
+    } else setupCarousel();
+  } else carouselSize.disconnect();
   if (focusId) {
     const el = document.getElementById(focusId);
     if (el && !S.overlay) {
@@ -265,11 +354,27 @@ function render(alignRun = null) {
   }
   window.scrollTo(0, top);
 }
+// Window chrome updates independently of task data. Keep the live editor and
+// carousel mounted while Windows and the home layout change size.
+function syncWindowMode(maximized) {
+  S.data.maximized = maximized;
+  document.querySelector("main.home")?.classList.toggle("maximized", maximized);
+  const button = document.querySelector('[data-window="maximize"]');
+  const [, icon, label] = maximizeControl(maximized);
+  if (button && button.title !== label) {
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.innerHTML = I(icon);
+  }
+}
+function contentSignature({ maximized, ...content }) {
+  return JSON.stringify(content);
+}
 async function load(id = S.id) {
   const version = ++epoch,
     data = await api().snapshot(id);
   if (version !== epoch) return false;
-  signature = JSON.stringify(data);
+  signature = contentSignature(data);
   S.data = data;
   S.id = id;
   return true;
@@ -344,12 +449,18 @@ async function poll() {
     const token = epoch;
     const data = await api().snapshot(S.id);
     if (token !== epoch || S.working) return;
-    const sig = JSON.stringify(data);
+    const sig = contentSignature(data);
     if (sig !== signature) {
+      const sameHome = S.page === "home" && S.data.root === data.root;
       S.data = data;
       signature = sig;
-      render();
-    }
+      if (sameHome) {
+        const top = document.querySelector(".recent-scroll").scrollTop;
+        document.querySelector("aside").outerHTML = sidebar();
+        document.querySelector(".recent-scroll").scrollTop = top;
+        syncWindowMode(data.maximized);
+      } else render();
+    } else if (data.maximized !== S.data.maximized) syncWindowMode(data.maximized);
     if (data.error && data.error !== lastError) toast(data.error);
     lastError = data.error;
   } catch (err) {
@@ -366,7 +477,10 @@ async function dispatch(b) {
     r = S.data.record;
   if (d.window) {
     if (d.window === "close") clearInterval(pollTimer);
-    await api().window_action(d.window);
+    if (d.window === "maximize") {
+      ++epoch;
+      syncWindowMode(await api().window_action("maximize"));
+    } else await api().window_action(d.window);
     return;
   }
   if (d.example !== undefined) {
@@ -427,6 +541,7 @@ async function dispatch(b) {
     }
     case "use":
       await api().use_folder(S.candidate);
+      if (S.candidate && S.candidate !== S.data.root) S.collapsedFolders.clear();
       S.selected = "";
       await navigate("files");
       break;
@@ -504,7 +619,15 @@ async function click(b) {
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button");
-  if (b) click(b);
+  if (b?.hasAttribute("data-folder")) {
+    const open = b.getAttribute("aria-expanded") === "false";
+    if (open) S.collapsedFolders.delete(b.dataset.folder);
+    else S.collapsedFolders.add(b.dataset.folder);
+    b.setAttribute("aria-expanded", String(open));
+    document.getElementById(b.getAttribute("aria-controls")).hidden = !open;
+    return;
+  }
+  if (b && !b.hasAttribute("data-slide")) click(b);
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "prompt") S.draft = e.target.value;

@@ -337,7 +337,148 @@ def offline(p, workspace, release):
         p.frame("14-error" if stale else "15-review")
 
 
+def check_home_layout(p, window):
+    geometry = """[...document.querySelectorAll('.hero h1,.composer,.example-card:first-child')].map(el => {
+        const {x, y, width, height, bottom} = el.getBoundingClientRect(); return [x, y, width, height, bottom];
+    })"""
+    settled = """(() => { const panel = document.querySelector('.home-viewport');
+        return parseFloat(panel.style.width) === panel.parentElement.clientWidth &&
+            !panel.getAnimations({subtree:true}).length; })()"""
+    p.protocol("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})
+    p.wait(settled)
+    normal = p.js(geometry)
+    # Match the screenshot's desktop viewport at 150% Windows display scaling.
+    p.protocol("Emulation.setDeviceMetricsOverride",
+               dict(width=1706, height=1066, deviceScaleFactor=1.5, mobile=False))
+    p.wait(settled)
+    p.input("#prompt", "保留这段草稿")
+    p.js("""window.livePrompt = document.querySelector('#prompt');
+        window.liveTrack = document.querySelector('#example-track');
+        liveTrack.scrollLeft = 96;
+        window.modeFrames = [];
+        function recordLayout() {
+            modeFrames.push([document.querySelector('.composer').offsetWidth,
+                liveTrack.firstElementChild.offsetWidth, document.querySelector('h1').getBoundingClientRect().y]);
+            window.modeFrame = requestAnimationFrame(recordLayout);
+        }
+        recordLayout();""")
+    wide = p.js(geometry)
+    p.click('[data-window="maximize"]')
+    p.wait("!!document.querySelector('main.home.maximized') && !S.working")
+    p.wait(settled)
+    maximized = p.js(geometry)
+    assert maximized[1][2] > wide[1][2]
+    assert maximized[2][4] > wide[2][4] + 75
+    assert maximized[2][4] < p.js("innerHeight") and p.js("document.scrollingElement.scrollHeight === innerHeight")
+    p.frame("最大化首页")
+    def verify_motion():
+        frames = p.js("modeFrames")
+        for i, (start, end) in enumerate(zip(
+            (wide[1][2], wide[2][2], wide[0][1]),
+            (maximized[1][2], maximized[2][2], maximized[0][1]),
+        )):
+            low, high = sorted((start, end))
+            assert len({row[i] for row in frames if low + 1 < row[i] < high - 1}) >= 3, frames
+
+    verify_motion()
+    p.js("modeFrames.length = 0")
+    p.click('[data-window="maximize"]')
+    p.wait("!S.data.maximized && !S.working")
+    p.wait(settled)
+    assert p.js(geometry) == wide
+    verify_motion()
+    p.js("cancelAnimationFrame(modeFrame)")
+    # Reverse in mid-flight, then exercise native window changes with motion disabled.
+    p.click('[data-window="maximize"]')
+    p.wait("S.data.maximized && !S.working && document.querySelector('.homeInner').getAnimations({subtree:true}).length")
+    p.click('[data-window="maximize"]')
+    p.wait("!S.data.maximized && !S.working")
+    p.wait(settled)
+    assert p.js(geometry) == wide
+    p.protocol("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+    window.maximize()
+    p.wait("S.data.maximized")
+    assert p.js(settled) and p.js(geometry) == maximized
+    window.restore()
+    p.wait("!S.data.maximized")
+    assert p.js(settled) and p.js(geometry) == wide
+    assert p.js("""liveTrack === document.querySelector('#example-track') && liveTrack.scrollLeft === 96 &&
+        livePrompt === document.querySelector('#prompt') && livePrompt.value === '保留这段草稿'""")
+    p.input("#prompt", "")
+    p.js("liveTrack.scrollLeft = 0")
+    p.protocol("Emulation.setDeviceMetricsOverride",
+               dict(width=1440, height=900, deviceScaleFactor=2, mobile=False))
+    p.wait(settled)
+    assert p.js(geometry) == normal
+    p.protocol("Emulation.setEmulatedMedia", {"features": []})
+
+
+def check_workspace_navigation(p, window):
+    p.wait("document.querySelectorAll('.example-card').length === 7")
+    p.js("""window.cardArt = new Image();
+        cardArt.src = getComputedStyle(document.querySelector('.example-art')).backgroundImage.slice(5, -2)""")
+    p.wait("cardArt.complete && cardArt.naturalWidth > 0")
+    p.frame("首页示例轮播")
+    check_home_layout(p, window)
+    track = "document.getElementById('example-track')"
+    x, y = p.js(f"""(() => {{ const r = {track}.getBoundingClientRect();
+        return [Math.round(r.x + 60), Math.round(r.y + 45)]; }})()""")
+    p.protocol("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})
+    p.js(f"""window.cardPositions = []; window.wheelDistances = [];
+        {track}.addEventListener('wheel', e => wheelDistances.push(e.deltaY), {{ passive:true }});
+        {track}.addEventListener('scroll', e => cardPositions.push(e.currentTarget.scrollLeft));""")
+    for _ in range(2):
+        p.protocol("Input.dispatchMouseEvent", dict(type="mouseWheel", x=x, y=y, deltaX=0, deltaY=120))
+    p.wait("wheelDistances.length === 2", seconds=5)
+    p.js("render()")
+    distance = p.js("wheelDistances[0] + wheelDistances[1]")
+    p.wait(f"Math.abs({track}.scrollLeft - {distance}) < 1", seconds=5)
+    assert p.js("window.scrollY === 0")
+    assert p.js("new Set(cardPositions.filter(x => x > 0 && x < 239)).size >= 3")
+    p.click('[data-slide="-1"]')
+    p.wait('document.querySelector(\'[data-slide="-1"]\').disabled')
+    p.click('[data-slide="1"]')
+    p.wait(f"{track}.scrollLeft > 20")
+    p.protocol("Input.dispatchMouseEvent", dict(type="mouseWheel", x=x, y=y, deltaX=0, deltaY=2000))
+    p.wait('document.querySelector(\'[data-slide="1"]\').disabled')
+    p.protocol("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+    assert p.js(f"""(() => {{
+        const t = {track}, before = t.scrollLeft;
+        t.dispatchEvent(new WheelEvent('wheel', {{deltaY:-48, cancelable:true}}));
+        return Math.abs(before - t.scrollLeft - 48) < 1;
+    }})()""")
+    p.protocol("Emulation.setEmulatedMedia", {"features": []})
+    p.click('[data-example="6"]')
+    p.wait("document.querySelector('#prompt').value === exampleData[6].prompt")
+    assert p.js(f"{track}.scrollLeft > 20 && document.activeElement.id === 'prompt'")
+    p.click('[data-go="files"]')
+    folder = '[data-folder="会议纪要"]'
+    nested = '[data-folder="会议纪要/往期"]'
+    child = '[data-select="会议纪要/产品讨论.md"]'
+    leaf = '[data-select="会议纪要/往期/讨论.md"]'
+    p.wait(f"!!document.querySelector('{leaf}') && !S.working")
+    def positions(selector):
+        return p.js(f"""[...document.querySelector('{selector}').children]
+            .map(e => e.getBoundingClientRect().x)""")
+    top, branch, sub, file, deep = map(
+        positions, ['[data-select="购物清单.md"]', folder, nested, child, leaf])
+    assert top == branch and sub == file, (top, branch, sub, file)
+    assert sub[0] - top[0] == deep[0] - sub[0] == 20 and top[-1] == sub[-1] == deep[-1]
+    p.click(nested)
+    p.click(folder)
+    p.click('[data-select="项目待办.csv"]')
+    assert p.js(f"document.querySelector('{child}').offsetHeight === 0")
+    p.click(folder)
+    assert p.js(f"document.querySelector('{child}').offsetHeight > 0 && document.querySelector('{leaf}').offsetHeight === 0")
+    p.click(nested)
+    p.click(leaf)
+    p.wait("S.file?.path === '会议纪要/往期/讨论.md'")
+    p.frame("分层工作目录")
+    p.home()
+
+
 def check_chat_window(p, window):
+    check_workspace_navigation(p, window)
     # A short viewport forces scrolling even on a large physical monitor.
     p.protocol(
         "Emulation.setDeviceMetricsOverride",
@@ -348,8 +489,31 @@ def check_chat_window(p, window):
         p.js(
             "Array.from(document.querySelectorAll('.win button'), b => [b.offsetWidth,b.offsetHeight])"
         )
-        == [[46, 40]] * 3
+        == [[42, 36]] * 3
     )
+    p.click('[data-go="history"]')
+    p.wait("!!document.querySelector('.historyList') && !S.working")
+    p.protocol(
+        "Input.dispatchMouseEvent",
+        dict(type="mouseWheel", x=600, y=550, deltaX=0, deltaY=450),
+    )
+    p.wait("window.scrollY > 100")
+    assert p.js("document.querySelector('.topbar').getBoundingClientRect().top === 0")
+    assert p.js("""(() => {
+        const button = document.querySelector('[data-window="maximize"]');
+        const r = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+    })()""")
+    assert p.js("getComputedStyle(document.scrollingElement).scrollbarWidth === 'none'")
+    p.frame("运行历史向下滚动")
+    p.js("document.activeElement.blur()")
+    for event_type in ("keyDown", "keyUp"):
+        p.protocol(
+            "Input.dispatchKeyEvent",
+            dict(type=event_type, key="Home", code="Home", windowsVirtualKeyCode=36),
+        )
+    p.wait("window.scrollY === 0")
+    p.home()
     p.wait("document.querySelectorAll('.recent-scroll button').length===20")
     assert p.js("[...document.querySelectorAll('.recent-scroll .cut')].map(e=>e.textContent)") == [
         f"归档对话 {i}" for i in range(24, 4, -1)
@@ -369,6 +533,14 @@ def check_chat_window(p, window):
     assert row["output"] == {"kind": "message", "text": "代号是霁蓝。"}
     assert p.js("document.querySelector('.recent-scroll button').innerText.includes('归档对话 5')")
     assert p.js("document.querySelectorAll('.chat-turn').length===3")
+    assert p.js("""(() => {
+        const chat = document.querySelector('.chat-scroll');
+        chat.scrollTop = 0;
+        chat.scrollTop = chat.scrollHeight;
+        return chat.scrollTop > 0 && getComputedStyle(chat).scrollbarWidth === 'none'
+            && chat.offsetWidth === chat.clientWidth && window.scrollY === 0
+            && document.querySelector('.topbar').getBoundingClientRect().top === 0;
+    })()""")
     p.click(".newtask")
     p.wait("S.page==='home' && !S.working")
     p.click(".recent-scroll button")
@@ -390,8 +562,16 @@ def check_chat_window(p, window):
         wait_state(state)
         if state != "Minimized":
             p.wait("!S.working")
+            title, icon = ("还原", "restore") if state == "Maximized" else ("最大化", "square")
+            p.wait(f"""(() => {{ const button = document.querySelector('[data-window="maximize"]');
+                return button.title === '{title}' && button.getAttribute('aria-label') === '{title}'
+                    && button.querySelector('path').getAttribute('d') === iconPaths.{icon}; }})()""")
     window.restore()
     wait_state("Normal")
+    window.maximize()
+    p.wait("""document.querySelector('[data-window="maximize"]').title === '还原'""")
+    window.restore()
+    p.wait("""document.querySelector('[data-window="maximize"]').title === '最大化'""")
     p.wait("!S.working")
     p.click('[data-window="close"]')
     assert window.events.closed.wait(8), "关闭按钮未关闭窗口"
@@ -406,7 +586,7 @@ def verify_operations(p, workspace):
         return p.js("S.id")
 
     # Enter through the real example list, then navigate to a matched source.
-    p.click(".more-examples summary")
+    p.click('[data-slide="1"]')
     p.click('[data-example="3"]')
     p.click(".send")
     p.wait("S.page==='task' && !S.working")
@@ -478,6 +658,9 @@ def verify(base, online_mode, *, chat=False, operations=False):
     workspace = prepare_sample(batch)
     release = Event()
     if chat:
+        archive = workspace / "会议纪要" / "往期"
+        archive.mkdir()
+        (archive / "讨论.md").write_text("归档会议记录", encoding="utf-8")
         queue = TaskQueue(batch / "state" / "desktop.sqlite3")
         for n in range(1, 25):
             queue.cancel(queue.submit(f"归档对话 {n}", executor="local-files", root=workspace))
