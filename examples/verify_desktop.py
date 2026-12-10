@@ -439,7 +439,8 @@ def check_workspace_navigation(p, window):
     p.wait('document.querySelector(\'[data-slide="-1"]\').disabled')
     p.click('[data-slide="1"]')
     p.wait(f"{track}.scrollLeft > 20")
-    p.protocol("Input.dispatchMouseEvent", dict(type="mouseWheel", x=x, y=y, deltaX=0, deltaY=2000))
+    distance_to_end = p.js(f"{track}.scrollWidth - {track}.clientWidth")
+    p.protocol("Input.dispatchMouseEvent", dict(type="mouseWheel", x=x, y=y, deltaX=0, deltaY=distance_to_end))
     p.wait('document.querySelector(\'[data-slide="1"]\').disabled')
     p.protocol("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
     assert p.js(f"""(() => {{
@@ -649,7 +650,7 @@ def verify_operations(p, workspace):
     assert row["output"]["preview"].splitlines() == note.read_text(encoding="utf-8").splitlines()
 
 
-def verify(base, online_mode, *, chat=False, operations=False):
+def verify(base, online_mode, *, chat=False, operations=False, workflows=False):
     from sys import stderr
 
     batch = base.resolve() / uuid4().hex
@@ -666,6 +667,9 @@ def verify(base, online_mode, *, chat=False, operations=False):
             queue.cancel(queue.submit(f"归档对话 {n}", executor="local-files", root=workspace))
 
     def model(messages):
+        if workflows:
+            from desktop_workflows import model_call
+            return model_call(messages, fixed_call)
         request = json.loads(messages[1]["content"])
         instruction = request["instruction"]
         if chat:
@@ -699,7 +703,7 @@ def verify(base, online_mode, *, chat=False, operations=False):
 
     errors = []
     with ExitStack() as stack:
-        if not online_mode and not chat:
+        if not online_mode and not chat and not workflows:
             stack.enter_context(patch.object(LocalWorld, "dispatch", response_loss))
         window = launch(batch / "state", workspace, model_call=None if online_mode else model)
         with socket.socket() as listener:
@@ -718,7 +722,10 @@ def verify(base, online_mode, *, chat=False, operations=False):
                     "Emulation.setDeviceMetricsOverride",
                     dict(width=1440, height=900, deviceScaleFactor=2, mobile=False),
                 )
-                if operations:
+                if workflows:
+                    from desktop_workflows import exercise as verify_workflows
+                    verify_workflows(probe, workspace)
+                elif operations:
                     verify_operations(probe, workspace)
                 elif chat:
                     check_chat_window(probe, window)
@@ -759,6 +766,7 @@ if __name__ == "__main__":
         "--operations-online", action="store_true", help="用配置的真实模型验收搜索、统计、导出与笔记"
     )
     mode.add_argument("--faults", action="store_true")
+    mode.add_argument("--workflows", action="store_true", help="离线验证任务板、归档、ZIP、日历和邮件草稿")
     mode.add_argument("--chat", action="store_true", help="本地验证多轮对话、最近 20 条和原生窗口按钮")
     parser.add_argument("--output", type=Path, default=Path(".agentos/desktop-acceptance"))
     options = parser.parse_args()
@@ -767,4 +775,5 @@ if __name__ == "__main__":
         options.online or options.operations_online,
         chat=options.chat,
         operations=options.operations_online,
+        workflows=options.workflows,
     )

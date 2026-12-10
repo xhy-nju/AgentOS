@@ -65,7 +65,7 @@ const textButton = (to, ico, label, cls = "neutral") =>
   link(to, I(ico) + label, cls);
 const badge = (text, tone = "") =>
   '<span class="badge ' + tone + '"><i class="dot"></i>' + text + "</span>";
-const exampleData = [
+const noteExamples = [
   {
     icon: "note",
     title: "更新任务清单",
@@ -103,21 +103,37 @@ const exampleData = [
     prompt: "新建一份演示备忘.md，正文为“演示前检查投影和样例文件。”",
   },
 ];
+const officeExamples = [
+  { icon: "checkBox", art: 0, title: "纪要导入任务板", prompt: "把会议纪要中的下周行动导入任务板，每项保留来源行，跳过已有待办。" },
+  { icon: "folder", art: 1, title: "分类归档文件", prompt: "把购物清单.md 和项目待办.csv 按文件类型复制到新目录“演示归档”。" },
+  { icon: "stack", art: 2, title: "打包会议材料", prompt: "将会议纪要目录中的笔记打包为会议材料.zip，保留目录结构。" },
+  { icon: "tree", art: 5, title: "按需解压", prompt: "查看会议材料.zip，只把其中的工程同步纪要解压到新目录“节选”。" },
+  { icon: "clock", art: 0, title: "生成日历提醒", prompt: "把任务板中有截止日期且未完成的待办导出为待办提醒.ics，每项提前一天提醒。" },
+  { icon: "msg", art: 6, title: "起草带附件的邮件", prompt: "写一封请组员核对待办的邮件草稿，附上项目待办.csv，收件人留空，保存为待办核对.eml。" },
+];
+const exampleData = [...noteExamples, ...officeExamples];
 
 function mark() {
   return '<img class="brand-prism" src="assets/prism.png" alt="">';
 }
 
 function home() {
-  const examples = exampleData.map((example, i) =>
+  const office = S.exampleGroup === "office";
+  const examples = (office ? officeExamples : noteExamples).map(example => {
+    const i = exampleData.indexOf(example);
+    return (
     `<button class="example-card" data-example="${i}">
-      <span class="example-art" aria-hidden="true" style="background-position:${(i % 2) * 100}% ${Math.floor(i / 2) * 100 / 3}%"></span>
+      <span class="example-art" aria-hidden="true" style="background-position:${((example.art ?? i) % 2) * 100}% ${Math.floor((example.art ?? i) / 2) * 100 / 3}%"></span>
       <b>${esc(example.title)}</b>
-    </button>`).join("");
+    </button>`);
+  }).join("");
+  const groups = [["notes", "笔记与表格"], ["office", "日常办公"]].map(([group, label]) =>
+    '<button data-example-group="' + group + '" aria-pressed="' + (group === S.exampleGroup) + '">' + label + '</button>'
+  ).join("");
   return (
-    '<div class="home-viewport"><div class="inner homeInner"><section class="hero"><div class="heroCopy"><h1>今天想处理<br><em>什么任务？</em></h1><p>用一句话，整理工作目录里的笔记、表格和纪要。</p></div><div class="art" aria-hidden="true"><i class="orbit"></i><i class="orbit alt"></i><img src="assets/prism.png" alt=""></div></section>' +
+    '<div class="home-viewport"><div class="inner homeInner"><section class="hero"><div class="heroCopy"><h1>今天想处理<br><em>什么任务？</em></h1><p>整理文件和待办，安排日程，准备邮件。</p></div><div class="art" aria-hidden="true"><i class="orbit"></i><i class="orbit alt"></i><img src="assets/prism.png" alt=""></div></section>' +
     composer() +
-    '<section class="starters" aria-labelledby="examples-heading"><div class="sectionTitle"><h2 id="examples-heading">从示例开始</h2><div class="carousel-controls">' +
+    '<section class="starters" data-group="' + S.exampleGroup + '" aria-labelledby="examples-heading"><div class="sectionTitle"><h2 id="examples-heading">从示例开始</h2><div class="example-groups" role="group" aria-label="示例分类">' + groups + '</div><div class="carousel-controls">' +
     '<button data-slide="-1" aria-label="上一个示例" aria-controls="example-track" title="上一个示例">' + I("chev") + '</button>' +
     '<button data-slide="1" aria-label="下一个示例" aria-controls="example-track" title="下一个示例">' + I("chev") + '</button></div></div>' +
     '<div id="example-track" class="example-track">' + examples + '</div></section></div></div>'

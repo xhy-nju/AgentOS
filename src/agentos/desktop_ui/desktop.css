@@ -352,6 +352,9 @@ main:has(.conversation) {
   display: flex;
   gap: 6px;
 }
+.example-groups { display:flex; gap:3px; margin-inline:auto 14px; padding:3px; border:1px solid var(--line); border-radius:9px; }
+.example-groups button { background:transparent; border:0; border-radius:6px; padding:3px 9px; color:var(--muted); font-size:12px; }
+.example-groups [aria-pressed="true"] { background:#e9eafa; color:var(--deep); font-weight:600; }
 .carousel-controls button {
   width: 30px;
   height: 30px;
@@ -460,6 +463,7 @@ main.home {
   }
 }
 
+.board-source { display:block; margin-top:4px; color:var(--muted); font-weight:400; }
 @media (prefers-reduced-motion: no-preference) {
   .home-viewport, .homeInner, .homeInner::before, .homeInner .hero,
   .homeInner h1, .homeInner .art img, .homeInner .starters, .homeInner .example-card {

@@ -1,23 +1,24 @@
 """Workspace-scoped file tools used by the desktop B2 worker."""
 import csv
 import difflib
-import hashlib
 import io
 import json
 import os
 import re
-import stat
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import tempfile
 from urllib.parse import quote
 
 from .runtime import ToolReply
 from .tool_gate import connect, encode
+from .office_files import FOLDERS, OFFICE_ACTIONS, office_plan, publish, read_bytes, unpack
+from .task_board import BOARD_SCHEMA, board_plan, board_rows, describe, save_tasks, select_tasks
 
-TYPES = {".md", ".txt", ".csv"}
+from .workspace_paths import FILE_TYPES, TEXT_TYPES as TYPES, checksum, is_link, safe_path, scoped_path
+
 MAX_BYTES = 256 * 1024
 SKIP = {"node_modules", "__pycache__", "venv"}
 MAX_LINES = 500
@@ -28,54 +29,17 @@ WRITE_TYPES = {
 }
 
 
-def checksum(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def is_link(path):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return False
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-
-
-def scoped_path(root, name):
-    if not isinstance(name, str) or not name or "\\" in name:
-        raise ValueError("请输入工作目录内的相对路径，子目录用 / 分隔")
-    parts = name.split("/")
-    if any(p.startswith(".") or p.endswith((" ", ".")) or not p or PureWindowsPath(p).is_reserved()
-           or any(c in '<>:"|?*' or ord(c) < 32 for c in p) for p in parts):
-        raise ValueError("此路径不在可操作的工作文件范围内")
-    path = root
-    for part in parts:
-        path = path / part
-        if is_link(path):
-            raise ValueError("工作目录中的链接不可用作工具路径")
-    resolved = path.resolve()
-    if not resolved.is_relative_to(root):
-        raise ValueError("路径超出工作目录")
-    return resolved
-
-
-def safe_path(root, name, extensions=TYPES):
-    resolved = scoped_path(root, name)
-    if resolved.suffix.lower() not in extensions:
-        raise ValueError("请选择工作目录内的 Markdown、文本或 CSV 文件")
-    return resolved
-
-
-def files_in(root, *, limit=200):
+def files_in(root, *, limit=200, extensions=TYPES):
     names = []
     for directory, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP
                          and not is_link(Path(directory) / d))
         for file in sorted(files):
-            if file.startswith(".") or Path(file).suffix.lower() not in TYPES:
+            if file.startswith(".") or Path(file).suffix.lower() not in extensions:
                 continue
             name = (Path(directory) / file).relative_to(root).as_posix()
             try:
-                safe_path(root, name)
+                safe_path(root, name, extensions)
             except ValueError:
                 continue
             names.append(name)
@@ -159,6 +123,7 @@ def search_workspace(root, query, folder):
 
 def initialize(path):
     with closing(connect(path)) as db:
+        db.execute(BOARD_SCHEMA)
         db.executescript("""
             CREATE TABLE IF NOT EXISTS local_reads (
                 run_id TEXT, path TEXT, digest TEXT NOT NULL, PRIMARY KEY(run_id,path));
@@ -411,7 +376,45 @@ class LocalWorld:
                     diff="\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(),
                                                         fromfile=name, tofile=name, lineterm="")))
 
+    def workspace_plan(self, db, action, args, stamp):
+        if action == "update_tasks":
+            return board_plan(db, self, args), None
+        return office_plan(db, self, action, args, stamp)
+
+    def apply_workspace(self, db, request, op_id):
+        action, args = request["action"], request["args"]
+        plan, content = self.workspace_plan(db, action, args, request.get("stamp"))
+        if any(request.get(k) != v for k, v in plan.items()):
+            raise ValueError("任务板、来源或输出内容在审批后已变化，请重新提交")
+        folder = action in FOLDERS
+        if action == "update_tasks":
+            # Changes, receipt and run result commit together under the existing write lock.
+            save_tasks(db, self.root, plan["changes"])
+        else:
+            db.execute("UPDATE tool_operations SET state='in_flight' WHERE run_id=? AND op_id=?",
+                       (self.run_id, op_id))
+            db.commit()
+            publish(self.root, plan["path"], content, folder)
+            target = scoped_path(self.root, plan["path"])
+            if folder and {f.relative_to(target).as_posix() for f in target.rglob("*") if f.is_file()} != set(content):
+                return ToolReply("needs_review", "输出目录内容需要核查", True)
+            for rel, digest in plan["manifest"].items():
+                path = scoped_path(target, rel) if rel else target
+                if checksum(read_bytes(path)) != digest:
+                    return ToolReply("needs_review", "产物与审批版本不同，请打开目录核查", True)
+            db.execute("BEGIN IMMEDIATE")
+        result = dict(kind="workspace_action", action=action, path=plan["path"], title=plan["title"],
+                      preview=plan["preview"], folder=folder, sha256=plan.get("manifest", {}).get(""))
+        put_result(db, self.run_id, result)
+        db.execute("INSERT INTO local_events(run_id,action,detail) VALUES (?,?,?)",
+                   (self.run_id, "verified", plan["path"]))
+        db.execute("UPDATE tool_operations SET state='done',result=? WHERE run_id=? AND op_id=?",
+                   (encode({"path": plan["path"]}), self.run_id, op_id))
+        db.commit()
+        return ToolReply("ok", "操作完成，结果已核对", True)
+
     def write(self, action, args, op_id, previous_wait):
+        workspace_action = action in OFFICE_ACTIONS or action == "update_tasks"
         with closing(connect(self.db)) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM tool_operations WHERE run_id=? AND op_id=?",
@@ -419,7 +422,16 @@ class LocalWorld:
             if row is None:
                 if previous_wait:
                     raise ValueError("缺少原写入计划")
-                plan = self.proposal(action, args)
+                if workspace_action:
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    plan, _ = self.workspace_plan(db, action, args, stamp)
+                    if action == "update_tasks" and not plan["changes"]:
+                        put_result(db, self.run_id, dict(kind="workspace_action", action=action, path="任务板",
+                                   title="任务板已是最新", preview=plan["preview"]))
+                        db.commit()
+                        return ToolReply("ok", "相同待办已跳过", False)
+                else:
+                    plan = self.proposal(action, args)
                 request = dict(action=action, args=args, root=str(self.root), **plan)
                 digest = checksum(encode([self.run_id, op_id, request]).encode())
                 db.execute("INSERT INTO tool_operations(run_id,op_id,digest,request,state) VALUES (?,?,?,?,'pending')",
@@ -434,6 +446,15 @@ class LocalWorld:
                 return ToolReply("ok", "原写入已完成", False)
             if row["state"] != "approved" or previous_wait != "needs_approval":
                 return ToolReply("needs_review", "缺少有效审批，或上次写入结果待核对", False)
+            if workspace_action:
+                try:
+                    return self.apply_workspace(db, request, op_id)
+                except (ValueError, OSError) as exc:
+                    state = db.execute("SELECT state FROM tool_operations WHERE run_id=? AND op_id=?",
+                                       (self.run_id, op_id)).fetchone()[0]
+                    if state == "in_flight":
+                        return ToolReply("needs_review", str(exc), True)
+                    raise
             path = safe_path(self.root, request["path"], WRITE_TYPES[action])
             current = checksum(read_data(path)[0]) if path.exists() else None
             if current != request["original"]:
@@ -493,7 +514,22 @@ class LocalWorld:
                 raise ValueError("工具参数必须为对象")
             self.event(action, str(args.get("path", "")))
             if action == "list_files":
-                value = files_in(self.root)
+                value = files_in(self.root, extensions=FILE_TYPES)
+            elif action == "list_tasks":
+                with closing(connect(self.db)) as db:
+                    rows = select_tasks(board_rows(db, self.root), args)
+                    value = {"count": len(rows), "items": rows[:100]}
+                    if args.get("deliver", True):
+                        put_result(db, self.run_id, dict(kind="tasks", title=f"找到 {len(rows)} 项待办",
+                                   items=rows[:100], count=len(rows), preview="\n".join(map(describe, rows[:100]))))
+            elif action == "list_zip":
+                name = args["path"]
+                members = unpack(self.root, read_bytes(safe_path(self.root, name, {".zip"})), listing=True)
+                value = {"path": name, "files": members}
+                if args.get("deliver", True):
+                    with closing(connect(self.db)) as db:
+                        put_result(db, self.run_id, dict(kind="zip_list", path=name, title="压缩包清单",
+                                   preview="\n".join(f"{n} · {s} 字节" for n, s in members.items())))
             elif action == "read_file":
                 value = self.read(args["path"])
             elif action == "filter_csv":
@@ -513,13 +549,13 @@ class LocalWorld:
                 with closing(connect(self.db)) as db:
                     put_result(db, self.run_id, {"kind": "message", "text": text.strip()})
                 value = "回复已送达"
-            elif action in WRITE_TYPES:
+            elif action in WRITE_TYPES or action in OFFICE_ACTIONS or action == "update_tasks":
                 return self.write(action, args, operation_id, previous_wait)
             elif action == "explain_failure":
                 return ToolReply("failed", str(args["reason"])[:1000], False)
             else:
                 return ToolReply("denied", "工具未获授权", False)
             return ToolReply("ok", encode(value), True)
-        except (ValueError, KeyError, TypeError, OSError, csv.Error) as exc:
+        except (ValueError, KeyError, TypeError, OverflowError, OSError, csv.Error) as exc:
             self.event(action, str(exc))
             return ToolReply("failed", f"{action}：{exc}", True)

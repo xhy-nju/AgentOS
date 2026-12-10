@@ -56,6 +56,20 @@ function historyView() {
     "</div></div>"
   );
 }
+function boardView() {
+  const rows = S.board.map(t => {
+    const source = t.source ? '<small class="board-source">' + esc(t.source) + ' · L' + t.line + '</small>' : '';
+    return '<tr><td class="mono">#' + t.id + '</td><td><b>' + esc(t.title) + '</b>' + source +
+      '</td><td>' + esc(t.owner || '—') + '</td><td>' + esc(t.due || '—') + '</td><td>' +
+      badge(esc(t.status), t.status === "已完成" ? "ok" : t.status === "进行中" ? "live" : "") + '</td></tr>';
+  }).join('');
+  const list = rows ? '<div class="tablewrap"><table><thead><tr><th>编号</th><th>事项</th><th>负责人</th><th>截止日期</th><th>状态</th></tr></thead><tbody>' +
+    rows + '</tbody></table></div>' : '<p class="pad dim">还没有待办。你可以在对话中新增一项，或从会议纪要导入。</p>';
+  return '<div class="inner page">' + pageHead("任务板", "当前工作目录的待办。可在对话中按编号更新状态、负责人或截止日期。") +
+    '<div class="summarymeta"><b>' + folderLabel() + '</b><span>' + S.board.filter(t => t.status !== "已完成").length +
+    ' 项未完成 · 共 ' + S.board.length + ' 项</span></div><div class="card">' + list + '</div>' +
+    actions(textButton("home", "plus", "新建对话", "primary") + textButton("board", "refresh", "刷新")) + '</div>';
+}
 function fileTree(paths) {
   const root = new Map();
   for (const path of paths) {
@@ -89,7 +103,7 @@ function fileTree(paths) {
 function filesView() {
   return (
     '<div class="inner page">' +
-    pageHead("工作目录", "查看当前任务可以使用的笔记、表格与会议记录。") +
+    pageHead("工作目录", "浏览文件，预览笔记、压缩包、日历和邮件草稿。") +
     '<div class="card pad dirbar"><span class="tile">' +
     I("folder") +
     "</span><div><b>" +
@@ -108,7 +122,7 @@ function filesView() {
     I("book") +
     "原文预览</div><h3>" +
     esc(S.selected || "选择文件") +
-    '</h3><p>UTF-8　·　只读</p><div class="pretext">' +
+    '</h3><p>' + esc(S.file?.format || "UTF-8") + '　·　只读</p><div class="pretext">' +
     esc(S.file?.text || S.missing || "") +
     "</div></div></div>" +
     actions(textButton("home", "pen", "使用此目录新建任务", "primary")) +
@@ -180,7 +194,7 @@ function layer() {
     '<div class="filehead">' +
     I("book") +
     "原始文件内容<small>" +
-    (row ? "已定位到第 " + row + " 行" : "UTF-8") +
+    (row ? "已定位到第 " + row + " 行" : esc(f.format || "UTF-8")) +
     '</small></div><div class="codebody">' +
     f.text
       .split(/\r\n|\r|\n/)
@@ -196,7 +210,7 @@ function layer() {
       )
       .join("") +
     "</div>" +
-    act("external", "open", "打开原文件") +
+    act("external", "open", f.format ? "在资源管理器中定位" : "打开原文件") +
     "</section></div>"
   );
 }
@@ -212,6 +226,7 @@ const carouselSize = new ResizeObserver(() => {
 });
 function setupCarousel() {
   const track = document.getElementById("example-track");
+  carouselSize.disconnect();
   carouselSize.observe(track);
   carouselSize.observe(track.firstElementChild);
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -306,7 +321,7 @@ function render(alignRun = null) {
         ? filesView()
         : S.page === "history"
           ? historyView()
-          : home();
+          : S.page === "board" ? boardView() : home();
   app.innerHTML =
     '<div class="shell">' +
     sidebar() +
@@ -317,6 +332,7 @@ function render(alignRun = null) {
       {
         task: "工作对话",
         files: "工作目录",
+        board: "任务板",
         history: "运行历史",
         home: "新建任务",
       }[S.page],
@@ -327,7 +343,7 @@ function render(alignRun = null) {
   if (isHome) {
     fitHomeViewport();
     // A background task update can redraw the shell while the user is scrolling.
-    if (starters) {
+    if (starters?.dataset.group === S.exampleGroup) {
       document.querySelector(".starters").replaceWith(starters);
       const track = starters.querySelector(".example-track");
       track.scrollLeft = exampleOffset;
@@ -391,6 +407,11 @@ async function navigate(page, id = null, keepDraft = false) {
     S.draft = "";
   S.query = "";
   S.candidate = null;
+  if (page === "board") {
+    const version = epoch, rows = await api().board();
+    if (version !== epoch) return;
+    S.board = rows;
+  }
   if (page === "files") {
     const version = epoch;
     const names = await api().files();
@@ -483,6 +504,12 @@ async function dispatch(b) {
     } else await api().window_action(d.window);
     return;
   }
+  if (d.exampleGroup) {
+    S.exampleGroup = d.exampleGroup;
+    render();
+    document.querySelector('.example-groups [aria-pressed="true"]').focus({preventScroll: true});
+    return;
+  }
   if (d.example !== undefined) {
     S.draft = exampleData[Number(d.example)].prompt;
     render();
@@ -504,6 +531,7 @@ async function dispatch(b) {
   }
   switch (d.go || d.act) {
     case "home":
+    case "board":
     case "files":
     case "history":
       await navigate(d.go || d.act);

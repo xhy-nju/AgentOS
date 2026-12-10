@@ -18,6 +18,8 @@ def recent_conversations(rows):
 
 
 def result_text(output):
+    if output["kind"] in {"tasks", "workspace_action", "zip_list"}:
+        return f'{output["title"]} · {output.get("path", "任务板")}\n{output["preview"]}'
     if output["kind"] == "message":
         return output["text"]
     if output["kind"] == "search":
