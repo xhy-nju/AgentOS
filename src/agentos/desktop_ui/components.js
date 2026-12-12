@@ -118,6 +118,15 @@ function mark() {
 }
 
 function home() {
+  const subtitle = S.data.trial
+    ? "先发送“统计报名”，再在同一对话中发送“导出明细”。"
+    : "整理文件和待办，安排日程，准备邮件。";
+  const intro =
+    '<div class="home-viewport"><div class="inner homeInner"><section class="hero"><div class="heroCopy"><h1>今天想处理<br><em>什么任务？</em></h1><p>' +
+    subtitle +
+    '</p></div><div class="art" aria-hidden="true"><i class="orbit"></i><i class="orbit alt"></i><img src="assets/prism.png" alt=""></div></section>' +
+    composer();
+  if (S.data.trial) return intro + "</div></div>";
   const office = S.exampleGroup === "office";
   const examples = (office ? officeExamples : noteExamples).map(example => {
     const i = exampleData.indexOf(example);
@@ -131,8 +140,7 @@ function home() {
     '<button data-example-group="' + group + '" aria-pressed="' + (group === S.exampleGroup) + '">' + label + '</button>'
   ).join("");
   return (
-    '<div class="home-viewport"><div class="inner homeInner"><section class="hero"><div class="heroCopy"><h1>今天想处理<br><em>什么任务？</em></h1><p>整理文件和待办，安排日程，准备邮件。</p></div><div class="art" aria-hidden="true"><i class="orbit"></i><i class="orbit alt"></i><img src="assets/prism.png" alt=""></div></section>' +
-    composer() +
+    intro +
     '<section class="starters" data-group="' + S.exampleGroup + '" aria-labelledby="examples-heading"><div class="sectionTitle"><h2 id="examples-heading">从示例开始</h2><div class="example-groups" role="group" aria-label="示例分类">' + groups + '</div><div class="carousel-controls">' +
     '<button data-slide="-1" aria-label="上一个示例" aria-controls="example-track" title="上一个示例">' + I("chev") + '</button>' +
     '<button data-slide="1" aria-label="下一个示例" aria-controls="example-track" title="下一个示例">' + I("chev") + '</button></div></div>' +

@@ -111,7 +111,9 @@ function header(crumb) {
     '<span>文件工作台</span><span class="sep">/</span><strong>' +
     crumb +
     '</strong></div><i class="fill pywebview-drag-region"></i>' +
-    link("folder", I("folder") + folderLabel() + I("down"), "workspace") +
+    (S.data.trial
+      ? link("files", I("folder") + folderLabel(), "workspace")
+      : link("folder", I("folder") + folderLabel() + I("down"), "workspace")) +
     '<div class="win">' +
     [
       ["minimize", "minus", "最小化"],
@@ -188,7 +190,7 @@ function sidebar() {
     '</b><small><i class="dot ' +
     (model.configured ? "green" : "") +
     '"></i>' +
-    (model.configured ? "已配置模型" : "尚未配置模型") +
+    (S.data.trial ? "预设步骤，无需密钥" : model.configured ? "已配置模型" : "尚未配置模型") +
     "</small></div></div></div></aside>"
   );
 }
@@ -196,6 +198,9 @@ function composer(compact = false) {
   const tail = compact ? S.data.turns.at(-1) : null;
   const busy = tail && ["queued", "running", "paused"].includes(tail.status);
   const wrongFolder = compact && S.data.record.root !== S.data.root;
+  const trialPrompt = S.data.trial && !busy && !wrongFolder
+    ? (compact && S.data.record.output?.kind === "stats" ? "导出明细" : "统计报名")
+    : "";
   const hint = wrongFolder
     ? "切换回此对话的工作目录后可继续"
     : busy
@@ -215,7 +220,9 @@ function composer(compact = false) {
         esc(basename(S.data.record.root)) +
         "</span>"
       : textButton("files", "folder", folderLabel(), "quiet")) +
-    '<i class="fill"></i><span class="key">' +
+    '<i class="fill"></i>' +
+    (trialPrompt ? `<button class="neutral" data-trial="${trialPrompt}">填入“${trialPrompt}”</button>` : "") +
+    '<span class="key">' +
     hint +
     '</span><button data-act="send" class="primary send" ' +
     (busy || wrongFolder ? "disabled" : "") +
@@ -223,7 +230,9 @@ function composer(compact = false) {
     I("up") +
     '</button></div></div><p class="scope">' +
     I("shield") +
-    "模型会读取所选文件，写入前由你确认。</p>"
+    (S.data.trial
+      ? "只支持这两条演示指令。操作仅限本次报名样例，写入前由你确认。</p>"
+      : "模型会读取所选文件，写入前由你确认。</p>")
   );
 }
 function pageHead(title, sub = "", r = null, type = "") {

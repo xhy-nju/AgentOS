@@ -44,11 +44,13 @@ html {
   scroll-padding-top: var(--topbar-height);
 }
 html,
+.recent-scroll,
 .chat-scroll,
 .drawer {
   scrollbar-width: none;
 }
 html::-webkit-scrollbar,
+.recent-scroll::-webkit-scrollbar,
 .chat-scroll::-webkit-scrollbar,
 .drawer::-webkit-scrollbar {
   display: none;
@@ -156,8 +158,6 @@ html::-webkit-scrollbar,
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: #c4c9dd transparent;
 }
 .recent .sidecaption,
 aside > :not(.recent) {

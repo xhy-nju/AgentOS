@@ -109,7 +109,10 @@ def prepare_sample(data_dir):
 
 
 class DesktopService:
-    def __init__(self, data_dir, *, model_call=None):
+    def __init__(self, data_dir, *, model_call=None, trial=False):
+        if trial and not callable(model_call):
+            raise ValueError("离线演示需要预设的决策函数")
+        self.trial = trial
         self.data_dir = data_dir.resolve()
         self.db = self.data_dir / "desktop.sqlite3"
         self.queue = TaskQueue(self.db)
@@ -156,8 +159,8 @@ class DesktopService:
     def _execute(self, claim, cancelled):
         world = LocalWorld(self.db, claim)
         try:
-            model, base, key = model_settings()
-            if not self.model_call and not all((model, base, key)):
+            model, base, key = ("离线演示", None, None) if self.trial else model_settings()
+            if self.model_call is None and not all((model, base, key)):
                 raise ValueError("模型尚未配置。请在项目 .env 设置 LLM_BASE_URL、LLM_MODEL_ID 和 LLM_API_KEY，再新建任务。")
             def run(call):
                 def tracked(messages):
@@ -195,7 +198,7 @@ class DesktopService:
                     checkpoint_id=claim.checkpoint_id, system_prompt=PROMPT,
                     completion_tools=(*WRITE_TYPES, *OFFICE_ACTIONS, "update_tasks", "list_tasks", "list_zip",
                                       "finish_readonly", "aggregate_csv", "reply_to_user"))
-            if self.model_call:
+            if self.model_call is not None:
                 return run(self.model_call)
             with model_client(base, key) as client:
                 return run(lambda messages: decide(client, model, messages, tools=TOOLS,

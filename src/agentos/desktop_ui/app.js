@@ -111,7 +111,7 @@ function filesView() {
     '</b><p class="small dim mono">' +
     esc(S.data.root) +
     "</p></div>" +
-    textButton("folder", "swap", "切换目录", "neutral right") +
+    (S.data.trial ? "" : textButton("folder", "swap", "切换目录", "neutral right")) +
     '</div><div class="card filesgrid"><div><div class="filehead">' +
     I("tree") +
     "文件<small>" +
@@ -227,6 +227,7 @@ const carouselSize = new ResizeObserver(() => {
 function setupCarousel() {
   const track = document.getElementById("example-track");
   carouselSize.disconnect();
+  if (!track) return;
   carouselSize.observe(track);
   carouselSize.observe(track.firstElementChild);
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -510,8 +511,8 @@ async function dispatch(b) {
     document.querySelector('.example-groups [aria-pressed="true"]').focus({preventScroll: true});
     return;
   }
-  if (d.example !== undefined) {
-    S.draft = exampleData[Number(d.example)].prompt;
+  if (d.example !== undefined || (S.data.trial && d.trial)) {
+    S.draft = d.trial || exampleData[Number(d.example)].prompt;
     render();
     document.getElementById("prompt").focus();
     return;

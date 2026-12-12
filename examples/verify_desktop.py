@@ -480,11 +480,10 @@ def check_workspace_navigation(p, window):
 
 def check_chat_window(p, window):
     check_workspace_navigation(p, window)
-    # A short viewport forces scrolling even on a large physical monitor.
-    p.protocol(
-        "Emulation.setDeviceMetricsOverride",
-        dict(width=820, height=650, deviceScaleFactor=1, mobile=False),
-    )
+    # Use native viewport coordinates for wheel hit testing on scaled displays.
+    p.protocol("Emulation.clearDeviceMetricsOverride", {})
+    window.resize(820, 650)
+    p.protocol("Page.bringToFront", {})
     assert p.js("document.querySelector('.brand img').src === document.querySelector('.art img').src")
     assert (
         p.js(
@@ -494,9 +493,12 @@ def check_chat_window(p, window):
     )
     p.click('[data-go="history"]')
     p.wait("!!document.querySelector('.historyList') && !S.working")
+    x, y = p.js("""(() => { const r = document.querySelector('.historyList button').getBoundingClientRect();
+        return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()""")
+    p.protocol("Input.dispatchMouseEvent", dict(type="mouseMoved", x=x, y=y))
     p.protocol(
         "Input.dispatchMouseEvent",
-        dict(type="mouseWheel", x=600, y=550, deltaX=0, deltaY=450),
+        dict(type="mouseWheel", x=x, y=y, deltaX=0, deltaY=450),
     )
     p.wait("window.scrollY > 100")
     assert p.js("document.querySelector('.topbar').getBoundingClientRect().top === 0")
@@ -519,8 +521,16 @@ def check_chat_window(p, window):
     assert p.js("[...document.querySelectorAll('.recent-scroll .cut')].map(e=>e.textContent)") == [
         f"归档对话 {i}" for i in range(24, 4, -1)
     ]
-    p.js("document.querySelector('.recent-scroll').scrollTop=10000")
-    assert p.js("document.querySelector('.recent-scroll').scrollTop>0 && window.scrollY===0")
+    assert p.js("getComputedStyle(document.querySelector('.recent-scroll')).scrollbarWidth === 'none'")
+    x, y = p.js("""(() => {
+        const r = document.querySelector('.recent-scroll').getBoundingClientRect();
+        return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)];
+    })()""")
+    p.protocol("Input.dispatchMouseEvent", dict(type="mouseMoved", x=x, y=y))
+    p.protocol("Input.dispatchMouseEvent", dict(type="mouseWheel", x=x, y=y, deltaX=0, deltaY=1500))
+    p.wait("""(() => { const el = document.querySelector('.recent-scroll');
+        return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && window.scrollY === 0;
+    })()""")
     p.click(".recent-scroll button:last-child")
     p.wait("S.page==='task' && S.data.record.task_id==='归档对话 5' && !S.working")
     p.input("#prompt", "请记住演示代号是霁蓝。")

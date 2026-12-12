@@ -44,7 +44,7 @@ class DesktopBridge:
         self._candidate = None
         self._lock = RLock()
         self._window = None
-        model, url, key = model_settings()
+        model, url, key = ("离线演示", None, None) if service.trial else model_settings()
         self._model = {"name": model or "未选择模型", "configured": bool(model and url and key)}
 
     def _run(self, run_id):
@@ -89,6 +89,7 @@ class DesktopBridge:
             "folder": root.name or str(root),
             "maximized": self._window is not None and str(self._window.native.WindowState) == "Maximized",
             "model": self._model,
+            "trial": self._service.trial,
             "rows": rows,
             "recent": recent_conversations(rows),
             "record": self._detail(run_id) if run_id else None,
@@ -139,6 +140,8 @@ class DesktopBridge:
             subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "explorer.exe"), "/select,", str(path)])
 
     def pick_folder(self):
+        if self._service.trial:
+            raise ValueError("离线演示仅限本次报名样例目录")
         import webview
 
         choice = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=str(self._root))
@@ -149,6 +152,8 @@ class DesktopBridge:
             return str(self._candidate)
 
     def use_folder(self, candidate=None):
+        if self._service.trial:
+            raise ValueError("离线演示仅限本次报名样例目录")
         with self._lock:
             path = self._root
             if candidate:
@@ -184,12 +189,14 @@ class DesktopBridge:
             Timer(0.15, window.destroy).start()
 
 
-def launch(data_dir, workspace=None, *, model_call=None):
+def launch(data_dir, workspace=None, *, model_call=None, trial=False):
     import webview
 
+    if trial and workspace is None:
+        raise ValueError("离线演示需要独立的样例目录")
     data_dir = data_dir.resolve()
     root = initial_workspace(data_dir, workspace)
-    service = DesktopService(data_dir, model_call=model_call)
+    service = DesktopService(data_dir, model_call=model_call, trial=trial)
     bridge = DesktopBridge(service, root)
     ui = Path(__file__).with_name("desktop_ui") / "index.html"
     window = webview.create_window(

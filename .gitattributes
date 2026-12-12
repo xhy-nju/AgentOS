@@ -6,3 +6,5 @@
 *.csv text eol=lf
 *.lock text eol=lf
 *.pdf binary
+*.cmd text eol=crlf
+*.mp4 binary

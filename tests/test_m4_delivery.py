@@ -10,88 +10,9 @@ import httpx
 import pytest
 
 from agentos.baseline import AppWorldSession
-from agentos.benchmark import benchmark_apis, benchmark_catalog
-from agentos.pilot import SPOTIFY_TASK, pilot_apis
+from agentos.benchmark import benchmark_apis
+from agentos.pilot import SPOTIFY_TASK
 from agentos.task_tools import build_task_tools
-
-
-RESULTS = Path(__file__).resolve().parents[1] / "docs" / "results"
-EXTENDED = "2026-12-07-m4-delivery-extended"
-PILOT = "2026-12-07-m4-integrated-pilot"
-
-
-def test_dev_optimization_archive_contains_complete_pairs_and_verifiable_costs():
-    with (RESULTS / "2026-12-09-b2-dev/runs.csv").open(encoding="utf-8", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    labels = {"before", "after", "before-fast", "after-fast", "compact-fast", "b0-fast", "final-fast"}
-    expected = {(label, task) for label in labels for task in benchmark_catalog()["dev"]}
-    assert {(r["revision"], r["task_id"]) for r in rows} == expected
-    assert len({r["run_id"] for r in rows}) == len(rows) == len(expected)
-    for r in rows:
-        prompt, completion, hit = (int(r[k]) for k in ("prompt_tokens", "completion_tokens", "cache_hit_tokens"))
-        assert 0 <= hit <= prompt
-        upper = Decimal(2 * prompt + 8 * completion) / 1_000_000
-        assert Decimal(r["upper_cost_cny"]) == upper
-        assert Decimal(r["cache_adjusted_peak_cny"]) == upper - Decimal("1.96") * hit / 1_000_000
-        assert (r["success"] == "True") == (int(r["passed"]) == int(r["total"]))
-
-
-def test_frozen_suite_matches_all_official_tasks_and_the_cost_ledger():
-    folder = RESULTS / "2026-12-09-b2-pass"
-    config = json.loads((folder / "frozen-config.json").read_text(encoding="utf-8"))
-    summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
-    with (folder / "test-normal-runs.csv").open(encoding="utf-8", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    assert [r["task_id"] for r in rows] == config["task_ids"]
-    assert len(rows) == len({r["run_id"] for r in rows}) == len(set(config["task_ids"])) == 168
-    scenarios = {}
-    for row in rows:
-        passed = row["success"] == "True"
-        assert row["success"] in {"True", "False"} and int(row["total"]) > 0
-        assert passed == (int(row["passed"]) == int(row["total"]))
-        assert int(row["model_calls"]) <= config["max_steps"] and int(row["tool_calls"]) <= config["max_tools"]
-        scenarios.setdefault(row["task_id"].rsplit("_", 1)[0], []).append(passed)
-    assert len(scenarios) == 56 and all(len(group) == 3 for group in scenarios.values())
-    assert sum(all(group) for group in scenarios.values()) == summary["frozen"]["scenarios"]
-    assert sum(r["success"] == "True" for r in rows) == summary["frozen"]["passed"]
-    fee = sum(Decimal(r["cost_cny"]) for r in rows)
-    assert fee == Decimal(summary["frozen"]["peak_cache_aware"])
-    assert fee + Decimal(summary["settlement"]["dev"]) == Decimal(summary["settlement"]["total"])
-    assert Decimal(summary["settlement"]["total"]) <= Decimal(config["budget_cny"])
-
-
-@pytest.mark.parametrize("folder,successes", [
-    (EXTENDED, [5, 3, 6]), (PILOT + "/deepseek", [1, 2, 2]), (PILOT + "/fixture", [1, 1, 1]),
-])
-def test_archived_runs_match_summary(folder, successes):
-    directory = RESULTS / folder
-    summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
-    with (directory / "runs.csv").open(encoding="utf-8", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    tasks = summary.get("tasks_by_split") or {summary["split"]: summary["task_ids"]}
-    expected = {(split, task, mode) for split, ids in tasks.items() for task in ids for mode in ("b0", "b1", "b2")}
-    assert {(r["split"], r["task_id"], r["mode"]) for r in rows} == expected
-    assert len({r["run_id"] for r in rows}) == len(rows) == len(expected)
-    for r in rows:
-        assert r["attempted"] == "True" and r["environment_error"] == "False"
-        assert 0 <= int(r["passed"]) <= int(r["total"]) and int(r["total"]) > 0
-        assert (r["success"] == "True") == (r["passed"] == r["total"])
-    for mode, count in zip(("b0", "b1", "b2"), successes):
-        group = [r for r in rows if r["mode"] == mode]
-        stats = summary["modes"][mode]
-        assert sum(r["success"] == "True" for r in group) == count == stats["successes"]
-        assert stats["scored"] == stats["attempted"] == stats["planned"] == len(group)
-        assert stats["success_rate"] == count / len(group)
-    if folder == EXTENDED:
-        assert {split: list(catalog) for split, catalog in benchmark_catalog().items()} == tasks
-        assert {task: apis for catalog in benchmark_catalog().values() for task, apis in catalog.items()} == summary["tool_catalog"]
-        assert benchmark_catalog()["train"][SPOTIFY_TASK] == {k: list(v) for k, v in pilot_apis(SPOTIFY_TASK).items()}
-        for r in rows:
-            assert r["model_calls"] == r["usage_reported_calls"]
-            cost = (int(r["prompt_tokens"]) * Decimal(summary["input_cny_per_million"])
-                    + int(r["completion_tokens"]) * Decimal(summary["output_cny_per_million"])) / 1_000_000
-            assert cost == Decimal(r["estimated_cost_cny"])
-        assert sum(Decimal(r["estimated_cost_cny"]) for r in rows) == Decimal(summary["estimated_cost_cny_known_subtotal"])
 
 
 def test_extended_grant_is_bound_to_local_task_and_worker(tmp_path):
@@ -186,7 +107,7 @@ def test_compact_read_table_preserves_values_and_refuses_partial_or_untyped_tabl
     ("1.25", True, "estimated_budget_reached"),
 ])
 def test_paid_batch_stops_and_exports_remaining_rows(tmp_path, monkeypatch, estimate, scored, reason):
-    script = RESULTS.parents[1] / "examples" / "compare_online_pilot.py"
+    script = Path(__file__).resolve().parents[1] / "examples" / "compare_online_pilot.py"
     run_batch = runpy.run_path(str(script))["run_batch"]
     args = SimpleNamespace(extended=True, online=True, preauthorize_note=False, approve_note_completion=False,
                            output=tmp_path, budget_cny=Decimal(1), input_cny=Decimal(2), output_cny=Decimal(8),

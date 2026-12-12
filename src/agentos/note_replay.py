@@ -10,6 +10,7 @@ from agentos.tool_gate import decode_world_output
 
 
 QUERY = "Bucket List"
+# Identify the line in the locally installed fixture without bundling its text.
 ITEM_SHA256 = "77e6f178d6c489e84b7923ebc9c06b2ed68e6c025833733e0f0c49a1d8da483b"
 LIMITS = Limits(max_steps=7, max_tools=8, max_seconds=120)
 

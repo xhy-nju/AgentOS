@@ -17,6 +17,7 @@ dist/
 /data/
 /experiments/outputs/
 /artifacts/
+/output/
 /.appworld/
 .vscode/
 .idea/
