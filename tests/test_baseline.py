@@ -62,6 +62,18 @@ def test_compatible_api_preserves_v1_prefix_and_usage():
     assert usage == {"prompt_tokens": 7}
 
 
+@pytest.mark.parametrize("disabled", [True, False])
+def test_provider_thinking_switch_changes_only_the_requested_payload(disabled):
+    def reply(request):
+        data = json.loads(request.content)
+        assert data.get("thinking") == ({"type": "disabled"} if disabled else None)
+        assert data["max_tokens"] == 2048 and data["tools"]
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant"}}]})
+
+    with httpx.Client(base_url="https://api.deepseek.com", transport=httpx.MockTransport(reply)) as client:
+        decide(client, "deepseek-flash", [], no_thinking=disabled)
+
+
 @pytest.mark.parametrize("grade_available", [False, True])
 def test_cli_persists_official_grade_and_usage(tmp_path, monkeypatch, capsys, grade_available):
     monkeypatch.chdir(tmp_path)

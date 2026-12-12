@@ -12,17 +12,28 @@ dependencies = [
     "httpx[socks]>=0.27,<1",
     "langgraph>=1.2,<2",
     "langgraph-checkpoint-sqlite>=3.1.3,<4",
+    "pydantic-monty>=1.7,<2",
     "python-dotenv>=1,<2",
+    "pywebview>=6,<7 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
 agentos = "agentos.cli:main"
 
+[project.gui-scripts]
+agentos-desktop = "agentos.desktop:main"
+
 [dependency-groups]
-dev = ["pytest>=8,<10"]
+dev = [
+    "pytest>=8,<10",
+    "websocket-client>=1.9.2",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+agentos = ["benchmark_catalog.json", "evaluation_catalog.json", "desktop_sample/*.md", "desktop_sample/*.csv", "desktop_sample/*/*.md", "desktop_ui/*.html", "desktop_ui/*.css", "desktop_ui/*.js", "desktop_ui/assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

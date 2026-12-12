@@ -1,0 +1,4 @@
+mode,tasks,passed,checks_total,checks_passed,model_calls,step_exhausted,input_tokens,output_tokens
+B0,168,76,1077,755,2514,55,16871276,977615
+B1,168,85,1077,767,2523,50,16934381,981848
+B2,168,95,1077,824,2109,18,13458391,377439
